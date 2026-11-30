@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Status](https://img.shields.io/badge/Status-POC%20%2F%20Design-orange.svg)](#roadmap)
 
-Drover is an AI-driven release orchestrator that manages recursive, multi-branch Helm chart and container tag propagation across chains of repositories. By combining per-repository **outbound release plans (`release.md`)** with **inbound adoption skills (`skill.md`)**, Drover chains arbitrary components together: it self-heals `helm template` and `kubeconform` rendering errors and routes updates by urgency (human-reviewed PRs for routine releases, gated automated merges for P0 security hotfixes).
+Drover is an AI-driven release orchestrator that manages recursive, multi-branch Helm chart and container tag propagation across chains of repositories. By combining per-repository **release plans (`release.md`)** with **runbooks (`runbook.md`)**, Drover chains arbitrary components together: it self-heals `helm template` and `kubeconform` rendering errors and routes updates by urgency (human-reviewed PRs for routine releases, gated automated merges for P0 security hotfixes).
 
 Drover is a slim, idempotent CLI (`drover reconcile`) that acts through a GitHub App. It needs no hosted service and no per-repository pipeline: a repository joins a chain by installing the App and adding its markdown contracts.
 
@@ -11,9 +11,9 @@ Drover is a slim, idempotent CLI (`drover reconcile`) that acts through a GitHub
 
 Consider a generic three-tier chain (`repo-a` -> `repo-b` -> `repo-c`):
 
-1. **Component Release (`repo-a`):** A developer updates a chart or image in `repo-a` and cuts a release. Drover reads `repo-a`'s `.github/agent-skills/release.md`, which specifies opening PRs against `repo-b` on both `release-1.x` and `master`.
-2. **Adoption & Self-Healing (`repo-b`):** Before opening those PRs, Drover reads `repo-b`'s `.github/agent-skills/skill.md` to apply the bump, adapt `values.yaml` schemas, and run `helm template` / `kubeconform`. If rendering fails, Drover loops using the `skill.md` hints until validation passes or the attempt cap is reached.
-3. **Recursive Propagation (`repo-b` -> `repo-c`):** Once the PRs in `repo-b` merge, the next reconcile run sees the merge and applies `repo-b`'s `release.md`, using `repo-c`'s `skill.md` to open PRs against `repo-c` (`release-1.x` and `master`). The chain continues until it reaches a terminal repository with no outbound `release.md`.
+1. **Component Release (`repo-a`):** A developer updates a chart or image in `repo-a`. Each repository declares in its `.github/drover/release.md` when it counts as released (every merge, a tag, a published release, or a deliberate change to a file). When that trigger fires, Drover reads `repo-a`'s `release.md`, which specifies opening PRs against `repo-b` on both `release-1.x` and `master`.
+2. **Adoption & Self-Healing (`repo-b`):** Before opening those PRs, Drover reads `repo-b`'s `.github/drover/runbook.md` to apply the bump, adapt `values.yaml` schemas, and run `helm template` / `kubeconform`. If rendering fails, Drover loops using the `runbook.md` hints until validation passes or the attempt cap is reached.
+3. **Recursive Propagation (`repo-b` -> `repo-c`):** Merging the PRs in `repo-b` does not by itself release `repo-b`. When `repo-b`'s own trigger fires (immediately on merge, on a deliberate change, or on an official release, as its `release.md` says), a new chain starts from `repo-b`, linked to the upstream changes it includes. It uses `repo-c`'s `runbook.md` to open PRs against `repo-c` (`release-1.x` and `master`). Propagation continues until it reaches a terminal repository with no outbound targets.
 
 ```
 [repo-a: release published]
@@ -21,15 +21,15 @@ Consider a generic three-tier chain (`repo-a` -> `repo-b` -> `repo-c`):
        |--> reads repo-a/release.md (targets: repo-b @ release-1.x, master)
        v
 [drover reconcile: hop repo-b]
-  1. Applies bump & adapts schemas via repo-b/skill.md
+  1. Applies bump & adapts schemas via repo-b/runbook.md
   2. Runs `helm template` & `kubeconform`
-  3. On error --> self-heals using repo-b/skill.md hints & re-validates
+  3. On error --> self-heals using repo-b/runbook.md hints & re-validates
   4. Opens PRs on repo-b (release-1.x & master), marked with chain ID
        |
        |--> (a later reconcile run sees the merged PRs and reads repo-b/release.md)
        v
 [drover reconcile: hop repo-c]
-  1. Applies bump, validates & self-heals via repo-c/skill.md
+  1. Applies bump, validates & self-heals via repo-c/runbook.md
   2. Opens PRs on repo-c (release-1.x & master)
        |
        v
@@ -38,11 +38,13 @@ Consider a generic three-tier chain (`repo-a` -> `repo-b` -> `repo-c`):
 
 ## Architecture Overview
 
+Drover is organized as two planes. The **release plane** (`release.md`) is the pipeline graph: what connects to what and what triggers each edge, which is where merge-train behaviour lives. The **runbook plane** (`runbook.md`) is what happens at a node: the procedure, how it uses other tools (for example a backport bot), and how it self-heals. Existing tools are used, not replaced.
+
 1. **GitHub App (identity and access):** Installed on every repository in a chain. It is only a scoped credential (`contents: write`, `pull_requests: write`); it runs nothing itself. Install it only on the repositories that take part.
 2. **Reconciler CLI (`drover reconcile`):** An idempotent command that inspects the current state of GitHub and performs whatever work is outstanding. It can run anywhere: a scheduled GitHub Actions workflow in the instance repository, a Kubernetes `CronJob`, or a laptop. Missing a run loses nothing; the next run picks up where things stopped.
-3. **Decentralized Skill Contracts (`.github/agent-skills/`):**
-   * **`release.md` (Outbound Plan):** Defines what triggers a repository's release and which downstream repositories and branches (`release-*`, `master`) must receive PRs.
-   * **`skill.md` (Inbound Adoption & Self-Healing):** Defines how a repository integrates incoming updates, runs repo-specific scripts, and repairs validation failures.
+3. **Decentralized Contracts (`.github/drover/`):**
+   * **`release.md` (Orchestration):** Defines when a repository's components count as released (trigger, paths, branches), which downstream repositories and branches receive PRs, and which upstreams it adopts. Both sides of an edge must agree.
+   * **`runbook.md` (Working & Healing):** Defines what success means for the repository (validation, required checks), what the agent must not touch, and the rules for adopting changes and repairing failures, including fixing release code and conflicts when a pipeline fails.
 4. **Agent runner (pluggable):** The LLM loop sits behind an interface. Phase 1 uses GitHub Agentic Workflows (`gh-aw`) for sandboxed execution; later phases can use a direct model-API loop or local models.
 5. **Dual-Path Routing:**
    * **Routine Releases:** Bumps versions across target branches, adapts schemas, validates templates, and opens cross-repo PRs for human review.
@@ -53,7 +55,7 @@ Consider a generic three-tier chain (`repo-a` -> `repo-b` -> `repo-c`):
 Drover stores no state of its own. Every run rebuilds the picture from GitHub:
 
 * **The graph:** the App's installations list the repositories; each `release.md` declares its outbound edges. The chain graph emerges at runtime, with no central dependency map.
-* **Chain state:** every Drover PR carries a marker in its body and labels, for example `drover-chain: 402`, `origin: repo-a@v1.2.1`, `hop: repo-b/release-1.x`, `attempt: 1`. Whether those PRs are open, merged or closed tells Drover where each chain stands.
+* **Chain state:** every Drover PR carries a marker in its body and labels, for example `drover-chain: 402`, `origin: repo-a@<commit-sha>`, `hop: repo-b/release-1.x`, `attempt: 1`. Whether those PRs are open, merged or closed tells Drover where each chain stands.
 * **Cycle protection:** if a chain ID has already touched a repository and branch, Drover does not visit it again.
 * **Visibility:** each reconcile run maintains one tracking issue per chain in the instance repository, listing every hop (pending, PR open, merged, failed, needs human). It doubles as an audit trail and as a place to intervene, since closing the issue halts the chain. `drover status` prints the same view locally.
 
@@ -61,7 +63,7 @@ Drover stores no state of its own. Every run rebuilds the picture from GitHub:
 
 Self-healing is part of the reconcile loop, not a separate system (it can also be invoked manually with `drover heal <pr-url>`).
 
-* **Validation failures** are repaired before a PR is opened, using the repository's `skill.md` hints.
+* **Validation failures** are repaired before a PR is opened, using the repository's `runbook.md` hints.
 * **Drift and conflicts** are found on later runs: if an open Drover PR becomes unmergeable or its checks fail, Drover *regenerates* the bump from the current base branch tip instead of resolving conflict hunks, then validates and force-pushes the Drover-owned branch.
 * **Attempt cap:** the attempt count lives on the PR marker. After the cap (default 3), Drover labels the PR `drover:needs-human`, records the last error in the tracking issue, and stops touching it.
 * **Human edits win:** if a non-bot commit lands on a Drover branch, Drover stops modifying that PR.
@@ -85,47 +87,76 @@ In Phase 1 this repository is both project and instance. Tracking issues list re
 A repository needs only two things:
 
 1. **Install the Drover GitHub App** on it.
-2. **Add the markdown contracts** it needs under `.github/agent-skills/`: `release.md` if it propagates changes downstream, `skill.md` if it adopts incoming changes (terminal repositories need only `skill.md`; pure sources need only `release.md`).
+2. **Add the markdown contracts** it needs under `.github/drover/`: `release.md` to say when and how it releases and what it adopts, and `runbook.md` to say what success means and how to repair failures.
 
-No workflow files, dispatch steps or secrets are required in the repository. A planned `drover init` will open a PR that adds starter contracts, which the repository owners then review, since `skill.md` tells an agent how to edit their charts.
+No workflow files, dispatch steps or secrets are required in the repository. A planned `drover init` will open a PR that adds starter contracts, which the repository owners then review, since `runbook.md` tells an agent how to edit their charts.
 
 Repositories with required status checks or review rules still apply those rules to Drover PRs. Zero-approval merging (Phase 2.0) additionally requires an explicit, per-repository decision to let the App satisfy or bypass branch protection.
 
 ## Repository Contracts
 
-### 1. Outbound Release Plan (`.github/agent-skills/release.md`)
-Placed in any repository that propagates changes downstream (e.g., `repo-a` or `repo-b`):
+### 1. Orchestration (`.github/drover/release.md`)
+Machine-read frontmatter plus free-form notes. A repository lists one entry per component it releases or adopts (an aggregator repository such as a charts repository holds many):
 
 ```markdown
-# Outbound Release Plan: repo-a
+---
+drover: v1
+components:
+  - name: component-a
+    paths: [charts/component-a/**]   # a merge touching these is an event
+    trigger: merge                   # merge | tag | release
+    branches: [release]              # source branches whose events count
+    targets:                         # who consumes this component
+      - repo: org/repo-c
+        branches: [master]           # branches that receive PRs
+    adopts:                          # what this component takes from upstream
+      - upstream: org/repo-a
+        component: component-a
+---
+# Release plan: repo-b
 
-## Downstream Targets
-- **Repository:** `org/repo-b`
-  - **Branches:** `release-1.x`, `master`
-  - **Trigger Condition:** On chart version bump or tagged release
+Free-form notes for humans and the agent.
 ```
 
-### 2. Inbound Adoption & Self-Healing Skill (`.github/agent-skills/skill.md`)
-Placed in repositories that adopt incoming updates (such as shared chart repositories or downstream consumers):
+### 2. Procedure & Healing (`.github/drover/runbook.md`)
+The hard, repo-specific parts are written in prose and interpreted by the agent: which commands run in what order, version and image bumps, what differs per branch, commit conventions and how to fix failures. A little frontmatter holds what Drover must check without a model:
 
 ```markdown
-# Inbound Adoption Skill: repo-b
+---
+drover: v1
+preconditions:                      # optional: not ready yet => hop waits, not repaired
+  - helm show chart component-a --repo https://charts.example.org --version "$(yq .version "$DROVER_UPSTREAM_PATH/charts/component-a/Chart.yaml")"
+gates:                              # fast checks Drover runs after the agent
+  - helm dependency update .
+  - helm template . | kubeconform -strict
+wait-for:                           # the repo's own slow CI checks
+  - image-build
+  - integration
+protected-paths:
+  - .github/workflows/**
+max-attempts: 3
+---
+# Runbook: repo-b
 
-## Adoption & Validation Rules
-1. Place or update the incoming chart/tag under `charts/<component>/<version>/`.
-2. Regenerate repository manifests and preserve branch-specific overrides (`release-1.x` vs `master`).
-3. Run `helm dependency update` and `helm template . | kubeconform -strict`.
+Copy the chart directory from the upstream checkout into `charts/component-a/`.
+On `master` leave the chart version as the placeholder; on `release` also
+increment the prerelease counter in `Chart.yaml`. Run `make generate`, then
+`make package`. Bump the image tags the chart references. Sign off commits.
 
-## Self-Healing Hints
-- If `kubeconform` flags a renamed or deprecated key, inspect the upstream release diff and migrate `values.yaml` accordingly.
-- Do not modify `.github/workflows/` or secret manifests.
+If `kubeconform` flags a renamed or deprecated key, inspect the upstream
+release diff and migrate `values.yaml` accordingly. If the pipeline fails you
+may fix release scripts and resolve conflicts, but do not modify
+`.github/workflows/` or secret manifests.
 ```
+
+See [docs/DESIGN.md](docs/DESIGN.md) for the full contract rules, trigger kinds and how parallel chains are ordered.
 
 ## Roadmap
 
 ### General Vision
+* **Release Trains (long-term goal):** Declare arbitrary pipeline graphs over many repositories, where a node may need one PR, a tag or a branch, and the next repository is released by a code change or a tag change. Drover self-heals problems at every node, so humans only review the mundane results (bumps that need `make X` and a commit) instead of spending developer days on them. Phase 1 starts with simple propagation chains.
 * **Recursive Multi-Branch Propagation:** Chain arbitrary repositories (`repo-a` -> `repo-b` -> `repo-c`) across multiple release branches without central DAG configuration.
-* **Decentralized Contracts (`release.md` + `skill.md`):** Keep outbound propagation targets and inbound adoption/self-healing logic self-contained inside each repository.
+* **Decentralized Contracts (`release.md` + `runbook.md`):** Keep each repository's release orchestration and its working/healing rules self-contained inside the repository.
 * **Low-Effort Adoption:** Joining a chain means installing the App and reviewing two markdown files.
 * **Autonomous Self-Healing:** Automatically fix YAML syntax and schema mismatches, and recover from drifted or conflicting PRs, before escalating to a human.
 * **Runtime Portability:** Run the same reconciler on GitHub Actions, Kubernetes or a laptop, with a swappable agent runner and local models.
@@ -133,15 +164,15 @@ Placed in repositories that adopt incoming updates (such as shared chart reposit
 ### Phase 1.0: Proof of Concept
 * [ ] Create the Drover GitHub App (`contents: write`, `pull_requests: write`) and set up a Drover **instance** (initially this repository, see [Project vs. Instance](#project-vs-instance)): a scheduled workflow that mints an installation token and runs the reconciler.
 * [ ] Implement `drover reconcile` in Go: graph discovery from `release.md` files, PR markers, tracking issue, and the attempt cap. Use `gh-aw` as the initial agent runner.
-* [ ] Create a 3-repo test chain (`repo-a` -> `repo-b` -> `repo-c`) with `release.md` and `skill.md` files across `release-1.x` and `master` branches, installing the App on all three.
-* [ ] Push broken YAML configurations and verify Drover catches `helm template` errors, self-heals them using `skill.md`, and propagates PRs recursively.
+* [ ] Create a 3-repo test chain (`repo-a` -> `repo-b` -> `repo-c`) of synthetic repositories shaped like a real release flow: an aggregator repo holding several components, two target branches with different version rules, and a publish step the next hop must wait for (see [docs/DESIGN.md](docs/DESIGN.md), Section 16). Install the App on all three.
+* [ ] Push broken YAML configurations and verify Drover catches `helm template` errors, self-heals them using `runbook.md`, and propagates PRs recursively.
 * [ ] Verify that a drifted/conflicting Drover PR is regenerated, and that exceeding the attempt cap escalates to `drover:needs-human`.
 
 ### Phase 2.0: Autonomous Production & Emergency Paths
 * [ ] **Zero-Approval Hotfixes:** Auto-verify and auto-merge `is_emergency: true` P0 patch bumps recursively across the chain without human intervention. The emergency run is started explicitly by a human.
 * [ ] **Guardrails:** Deterministic gates outside the LLM (patch-only semver check, diff allowlist, `kubeconform`, protected-file blocks), plus agent sandboxing and network restrictions to mitigate prompt injection.
 * [ ] **Onboarding:** `drover init` to generate starter contracts via PR.
-* [ ] **Multi-Repo Rollout:** Onboard production repositories with standardized `release.md` and `skill.md` contracts *(gated on the items above succeeding)*.
+* [ ] **Multi-Repo Rollout:** Onboard production repositories with standardized `release.md` and `runbook.md` contracts *(gated on the items above succeeding)*.
 * [ ] **Optional faster triggers:** a webhook that merely triggers `reconcile` sooner. Because reconcile is idempotent, a missed delivery costs nothing.
 
 ### Phase 3.0: Portable Runtime & Local Agents
