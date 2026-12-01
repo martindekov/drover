@@ -482,7 +482,7 @@ internal/tracking/     render and update tracking issues
 Guidelines: `reconcile` is a pure-ish function from observed state to a list
 of actions, so it can be unit-tested without network access. All GitHub access
 goes through one small interface so it can be faked. Suggested libraries:
-`google/go-github`, `bradleyfalzon/ghinstallation` (App auth), `yaml.v3`.
+`spf13/cobra`, `google/go-github`, `bradleyfalzon/ghinstallation` (App auth), `yaml.v3`.
 Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 ## 10. Security rules (apply from the first commit)
@@ -510,7 +510,7 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 Each milestone is independently testable and should land with tests.
 
-**Status: no milestone started.** Update this line (for example "M0, M1
+**Status: M0 done (CI run not yet checked; nothing pushed), M1 done.** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
 **Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
@@ -652,6 +652,41 @@ Settled:
   Only hard limits (caps, protected paths, merge gates, no GitHub token for
   the agent, no self-modification) are enforced in code, because they must
   hold when the model is wrong. See Section 6.1.
+
+* **M1 contract and marker choices (hack week, to revisit):**
+  * Unknown keys in `release.md` / `runbook.md` frontmatter are parse errors
+    (`KnownFields(true)`), which is stricter than the additive-fields rule in
+    Section 3 (that rule is implemented for markers only). Reason: the M1
+    skill asks for it and typos in a guardrail file should not pass silently.
+  * Source branches map to target branches without a mapping: every event on
+    any listed source branch yields a PR on every branch the target entry
+    lists. Reason: simplest option; resolves the Section 12 branch-mapping
+    question for now.
+  * `paths`, `trigger` and `branches` are required only for a component that
+    has `targets`; an adopt-only (terminal) component may omit them.
+  * The consent rule takes both `release.md` files, because `adopts` lives in
+    the target's `release.md`, not its runbook.
+  * Path globs use `github.com/bmatcuk/doublestar/v4` (`*` and `?` stay
+    within a segment, `**` crosses segments, `**/x` matches `x`). Unlike a
+    strict reading, `dir/**` also matches `dir` itself, which is harmless for
+    file paths. Patterns are validated when the contract is parsed.
+  * Chain ID = first 12 hex of sha256 of `<repo>@<sha>#<component>`. The
+    marker gains an optional `component` field (additive) for the queue rule.
+    Branch names escape the target branch with `url.PathEscape` (`/` becomes
+    `%2F`, `%` becomes `%25`).
+  * The CLI uses `github.com/spf13/cobra` (the M0 skill originally said stdlib
+    `flag`, no framework). Reason: nested commands (`drover contract check`),
+    per-command flags, flags in any position, generated help and completion
+    would otherwise be hand-written. Exit codes: 0 ok, 1 failure, 2 usage or
+    not implemented.
+  * `drover contract check <repo-dir>` (not in the original plan) validates a
+    checkout's `.github/drover/` files; a missing file is a note, at least one
+    must exist.
+  * `e2e/` holds synthetic mock repositories (Section 16 shape) and
+    black-box tests that build and run the real binary against them. Local
+    tests are always on; GitHub-facing ones will be behind `-tags e2e`.
+  * Runbook frontmatter gains `allow-actions` (Section 7.1 allowlist), parsed
+    but unused.
 
 Proposed (sections above): component-level edges with `paths`; `preconditions`
 (blocked) separate from `gates` (broken); `DROVER_*` environment instead of a
