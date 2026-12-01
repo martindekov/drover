@@ -513,6 +513,20 @@ Each milestone is independently testable and should land with tests.
 **Status: no milestone started.** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
+**Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
+per half-day is allowed this week (relaxes the one-milestone-per-session rule
+in CLAUDE.md). Each step has a project skill in `.claude/skills/`.
+
+| Day | Skills | Result |
+|-----|--------|--------|
+| 1 | drover-m0-skeleton, drover-contract, drover-marker | Pure Go, no network |
+| 2 | drover-github-discovery, drover-reconcile | `drover status` against fixtures |
+| 3 | drover-hop-validate, drover-hop | Section 16 steps 1-3 yield correct PRs |
+| 4 | drover-agent-runner, demo rehearsal | Broken `values.yaml` repaired |
+
+Stretch: M6, M7, tracking issue. Cut: emergency path, supersession, `drover
+init`, gh-aw spike, GitHub App auth.
+
 * **M0 - Skeleton.** Go module, `cmd/drover`, CI running `go vet` and
   `go test`. Done when `drover --help` runs in CI.
 * **M1 - Contracts and markers.** `internal/contract` and `internal/marker`
@@ -578,6 +592,10 @@ edit its line and say why; do not silently drift.
 
 Settled:
 
+* **Hack-week deviations (to revisit):** a PAT or `gh` token behind the
+  GitHub interface replaces GitHub App auth (the agent still never sees it);
+  the agent runner is option (a), a subprocess CLI, with no gh-aw spike.
+  Reason: four days to a working demo.
 * Drover is a slim, idempotent **CLI** acting through a **GitHub App**. It is
   not a hosted SaaS and not a long-running service. Reason: the first draft
   was ambiguous about this, and a hosted service adds operations burden that
