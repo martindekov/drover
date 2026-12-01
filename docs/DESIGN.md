@@ -510,7 +510,7 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 Each milestone is independently testable and should land with tests.
 
-**Status: M0 done (CI run not yet checked; nothing pushed), M1 done.** Update this line (for example "M0, M1
+**Status: M0 done (CI green), M1 done. Hack-week Day 1 complete (PRs #4, #5); next is Day 2 (see docs/day-1.md).** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
 **Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
