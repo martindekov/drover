@@ -10,8 +10,11 @@ freely, but update this file when you do.
 
 A Go CLI, `drover`, with:
 
-* `drover reconcile` - one idempotent pass over all enrolled repositories.
+* `drover reconcile` - one idempotent pass over all enrolled repositories
+  (`--interval` repeats it, which is how it runs locally).
 * `drover status` - print the chain view (read-only).
+
+Both can run offline against mock repositories (`--fixture`, Section 13).
 
 Out of scope for Phase 1: `drover release --emergency`, auto-merge, `drover
 init`, webhooks, local models. The agent runner interface exists but only one
@@ -188,6 +191,10 @@ it is invisible when rendered):
 lists upstream chain IDs this release folds in (provenance, Section 4).
 
 Plus labels: `drover` on every Drover PR, `drover:needs-human` when escalated.
+`attempt` counts repair attempts only (Section 6); a mechanical update keeps
+it. The marker also carries an optional `component` (the source component,
+additive in version 1), which the queue rule needs.
+
 The parser must reject markers with an unknown `v` and treat a missing or
 unparsable marker on a labelled PR as ambiguity (flag, do not guess). Within
 a version, fields are additive: unknown fields are ignored with a warning, so
@@ -319,13 +326,18 @@ branch, per the "human edits win" rule; otherwise leave it and flag it).
 
 * Enrolled repository = the GitHub App is installed on it **and** it carries
   the repository topic `drover`. Topic is a simple, searchable opt-in that the
-  repo owner controls.
+  repo owner controls. (Hack week: a PAT or `gh` token replaces the App, and
+  every search is scoped to the `--owner` users or organisations, so a topic
+  search never reaches other people's repositories.)
 * In-flight work is found with one search query over labelled PRs, not by
   walking every repository.
 * Per run, per enrolled repo: read `release.md` (cheap, frontmatter only),
   list recent candidate events for its `release.trigger` (merged PRs, tags or
-  releases, with conditional requests / ETags to keep cost low), resolve each
-  to an origin sha, and check for the chain marker.
+  releases), resolve each to an origin sha, and check for the chain marker.
+  Which candidates may start work is decided by the cursor (Section 4). Today
+  only the `merge` trigger is listed, from the last merged PRs per branch,
+  without conditional requests / ETags; a path-filtered commit listing that
+  stops at the cursor is planned (Section 12).
 * Phase 1 targets tens of repositories. Scaling beyond that (hints from
   webhooks, caching last-seen releases) is Phase 2+.
 
@@ -487,20 +499,22 @@ output; Drover validates each against policy and executes it.
 
 One issue per chain in the instance repository, titled
 `drover chain <id>: <origin>`, body regenerated each run from the markers:
-a table of hops with status (`pending`, `pr-open`, `merged`, `failed`,
-`needs-human`, `broken-edge`, `superseded`, `blocked`, `waiting-on-human`) and PR links. Closing the issue halts the chain.
+a table of hops with status (`pending`, `pr-open`, `merged`, `closed` (closed
+without merging, never reopened), `failed`, `needs-human`, `broken-edge`,
+`superseded`, `blocked`, `waiting-on-human`) and PR links. Closing the issue halts the chain.
 The issue is a *view*; the PR markers are the source of truth.
 
 ## 9. Go layout (PROPOSED)
 
 ```
-cmd/drover/            main, flag parsing, subcommands
+cmd/drover/            main, flag parsing, subcommands, status rendering
 internal/contract/     parse release.md / runbook.md frontmatter
 internal/marker/       encode/decode PR markers, chain ID derivation
 internal/gh/           GitHub access: Client interface, go-github implementation, the one token source (App auth later)
 internal/gh/fake/      in-memory Client and fixture loader, for tests and `--fixture`
-internal/discover/     enrolled repos, releases, in-flight PR search
-internal/reconcile/    the state machine: decide next action per chain
+internal/discover/     the observed snapshot: enrolled repos and contracts, release
+                       events, in-flight Drover PRs, hops an event expects
+internal/reconcile/    pure decisions: action per hop, cursor, lineage
 internal/hop/          clone, branch, run agent, validate, push, open PR
 internal/agent/        Runner interface + implementations
 internal/validate/     run precondition/gate commands (sandboxed), protected-path diff check
@@ -520,6 +534,8 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
   enforced in code (protected paths, patch-only, validation) is enforced in
   code, not in prompts.
 * The agent process gets no GitHub token. Only Drover pushes and opens PRs.
+* Credentials are looked up in one place, `gh.Token`; nothing else reads
+  `GITHUB_TOKEN` or the `gh` configuration, and the value is never logged.
 * Commands from a runbook, and anything a target repository's Makefile or
   scripts run, execute arbitrary code next to the instance's credentials.
   Run them in a sandbox with a scrubbed environment (no App credentials or
@@ -561,7 +577,8 @@ init`, gh-aw spike, GitHub App auth.
   with table-driven tests: components, `paths`, branches, targets, consent-rule
   evaluation, runbook frontmatter, malformed and unknown-version inputs, and
   deterministic chain ID derivation. No network.
-* **M2 - GitHub App auth and discovery.** Mint an installation token; list
+* **M2 - GitHub App auth and discovery** (hack week: PAT or `gh` token, no
+  App). Mint an installation token; list
   enrolled repos, merged PRs touching component paths, and in-flight PRs
   behind a fakeable interface. Done when `drover status` prints the chain view
   for the test chain (can be read-only).
@@ -622,14 +639,6 @@ init`, gh-aw spike, GitHub App auth.
   rebase merges must be checked first. Drover's own PRs are already found by
   label, marker and branch name, never by scanning.
 * Tag and release triggers are not discovered yet.
-* `gh/github.go` is verified against real GitHub for repository search,
-  file reads and merged-PR events. `SearchPRs` (Drover PR search), conflict,
-  behind-base and human-edit detection are not exercised yet: they need Drover
-  PRs, which appear with M4.
-* Real-repository contracts must name repositories as `<owner>/<repo>`; the
-  e2e mocks use `org/...`. Copying a mock verbatim gives broken edges.
-
-* Per-branch mapping between source and target branches (Section 2).
 * The `path` trigger: exact semantics (file content change vs any touch) and
   how a human requests a release in practice.
 * How the very first adoption (no previous origin) is diffed and bumped. Which
@@ -849,6 +858,23 @@ its factual claims as unverified until checked against primary sources:
   been resolved; check current state before publishing widely.
 * **Updatecli** comparison: based on its documented model as described in
   that conversation; not re-verified.
+
+GitHub behavior Drover relies on, checked on Day 2 against three synthetic
+private repositories (or over a mocked HTTP API in `internal/gh` tests):
+
+* **Verified on real GitHub:** repository search by topic scoped to an owner,
+  reading `release.md` at a ref, listing merged PRs with their files and merge
+  commit SHA, the compare endpoint by head SHA, `GET /commits?path=` returning
+  the PR's own commit (merge commits only), `GET /commits/{sha}/pulls`, and the
+  token lookup through the `gh` login.
+* **Verified only against the mock:** PR search by label, the conflicted,
+  behind and human-edited flags, pagination.
+* **Unverified, from memory or documentation not yet checked:** search results
+  lag behind newly created PRs (a duplicate-PR risk, so also check the branch
+  name before creating a PR); `mergeable_state` is computed lazily and can be
+  empty on first read; the compare endpoint with slashed branch names (avoided
+  by comparing the head SHA); how the path filter behaves for squash and
+  rebase merges.
 
 ## 15. Incoming (designed, not in Phase 1)
 
