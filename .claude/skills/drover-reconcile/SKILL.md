@@ -6,7 +6,7 @@ description: Implement internal/reconcile - the pure state machine turning obser
 # M3 - Reconcile decisions
 
 ## Read first
-DESIGN.md Sections 4, 4.1 (queue rule only; supersession is Section 15, skip),
+DESIGN.md Sections 4 (cursor), 4.1 (queue rule with block/parallel; supersession is Section 15, skip),
 6 (hop lifecycle), 6.1 (triage verdicts), 8 (statuses), 12.
 
 ## Build
@@ -19,12 +19,15 @@ DESIGN.md Sections 4, 4.1 (queue rule only; supersession is Section 15, skip),
   upstream hop merged and the next repo's own trigger fired; skip edges without
   consent; detect cycles; attempt cap from the marker; blocked consumes no
   attempt; reruns and infra errors do not consume attempts; non-bot commit on
-  branch -> do nothing; queue rule: one in-flight chain per source/target.
+  branch -> do nothing; queue rule: one in-flight chain per source/target
+  unless the target adopts with `mode: parallel`. Only repair work (conflicts,
+  failed gates) uses an attempt; a PR merely behind its base is updated with
+  the same attempt. Events start chains by position (the cursor), not by time.
 * Preconditions are evaluated by the hop code, so here `blocked` is an input
   (observed status), not computed.
 
 ## Tests (the bulk of the milestone)
-Table tests with fake `Observed`: fresh event, already open PR, drifted base,
+Table tests with fake `Observed`: fresh event, already open PR, behind base, conflicts,
 cap reached, cycle, blocked, queued second event, human commit, ambiguity.
 Include the Section 16 shape.
 

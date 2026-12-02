@@ -1,0 +1,12 @@
+# Both open PRs are merely behind their base (it moved, no conflicts). The
+# release one is already at the attempt cap.
+# Expect: regenerate-hop for both with the SAME attempt number: a mechanical
+# update is not repair work, so it never uses an attempt and never escalates.
+merged:
+  - {repo: org/repo-a, branch: master, number: 30, sha: e1e1e1e1, title: "Update component-a chart",
+     merged-at: 2026-12-01T00:00:00Z, files: [charts/component-a/values.yaml]}
+prs:
+  - {repo: org/repo-b, number: 7, labels: [drover], behind: true,
+     marker: {origin: "org/repo-a@e1e1e1e1", component: component-a, hop: "org/repo-b@master", attempt: 1}}
+  - {repo: org/repo-b, number: 8, labels: [drover], behind: true,
+     marker: {origin: "org/repo-a@e1e1e1e1", component: component-a, hop: "org/repo-b@release", attempt: 3}}

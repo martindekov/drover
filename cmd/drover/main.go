@@ -32,8 +32,11 @@ func (e *exitError) Error() string { return e.msg }
 
 // globalOpts holds the flags shared by every command.
 type globalOpts struct {
-	dryRun bool
-	config string
+	dryRun   bool
+	config   string
+	owners   []string // GitHub users or organisations to search
+	fixture  string   // directory of mock repositories, for offline runs
+	scenario string   // GitHub activity file for --fixture (default <fixture>/fixture.yaml)
 }
 
 // newRootCmd builds a fresh command tree, so tests never share state.
@@ -52,23 +55,17 @@ func newRootCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&opts.dryRun, "dry-run", false, "compute changes without pushing or opening PRs")
 	root.PersistentFlags().StringVar(&opts.config, "config", "", "path to the configuration file")
 
+	root.PersistentFlags().StringSliceVar(&opts.owners, "owner", nil, "GitHub user or organisation to search (repeatable)")
+	root.PersistentFlags().StringVar(&opts.fixture, "fixture", "", "directory of mock repositories to use instead of GitHub")
+
+	root.PersistentFlags().StringVar(&opts.scenario, "scenario", "", "activity file used with --fixture (default <fixture>/fixture.yaml)")
+
 	root.AddCommand(
-		notImplemented("reconcile", "Run one idempotent pass over all enrolled repositories"),
-		notImplemented("status", "Print the chain view (read-only)"),
+		newReconcileCmd(&opts),
+		newStatusCmd(&opts),
 		newContractCmd(),
 	)
 	return root
-}
-
-func notImplemented(name, short string) *cobra.Command {
-	return &cobra.Command{
-		Use:   name,
-		Short: short,
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return &exitError{code: exitUsage, msg: fmt.Sprintf("drover %s: not implemented", name)}
-		},
-	}
 }
 
 // run executes the command line and returns the process exit code.

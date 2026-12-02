@@ -1,0 +1,29 @@
+# GitHub activity layered on the mock repositories in this directory, used by
+# `drover status --fixture e2e` and the e2e tests. Chain IDs are derived from
+# origin and component, so they are not written here.
+owner: org
+default-branch: master
+
+merged:
+  # repo-a: a chart change releases component-a (event 1). The README-only
+  # merge before it is not an event.
+  - {repo: org/repo-a, branch: master, number: 21, sha: a1a1a1a1, title: "Update component-a chart",
+     merged-at: 2026-12-01T09:00:00Z, files: [charts/component-a/values.yaml]}
+  - {repo: org/repo-a, branch: master, number: 20, sha: a0a0a0a0, title: "Docs only",
+     merged-at: 2026-11-30T09:00:00Z, files: [README.md]}
+  # repo-b: a merge to master is not an event (only release counts); the one
+  # on release is, and starts the repo-b -> repo-c chain.
+  - {repo: org/repo-b, branch: master, number: 8, sha: b0b0b0b0, title: "Drover bump (master)",
+     merged-at: 2026-12-01T10:00:00Z, files: [charts/component-a/Chart.yaml]}
+  - {repo: org/repo-b, branch: release, number: 9, sha: b1b1b1b1, title: "Drover bump (release)",
+     merged-at: 2026-12-01T11:00:00Z, files: [charts/component-a/Chart.yaml]}
+
+prs:
+  # Chain from repo-a event 1: both repo-b hops merged. repo-b then releases on its own trigger, which
+  # starts a second chain towards repo-c (pending: reconcile would start it).
+  - {repo: org/repo-b, number: 8, merged: true, labels: [drover],
+     marker: {origin: "org/repo-a@a1a1a1a1", component: component-a, hop: "org/repo-b@master", attempt: 1}}
+  - {repo: org/repo-b, number: 9, merged: true, labels: [drover],
+     marker: {origin: "org/repo-a@a1a1a1a1", component: component-a, hop: "org/repo-b@release", attempt: 1}}
+  # A labelled PR whose marker is missing: ambiguity, never guessed.
+  - {repo: org/repo-c, number: 3, labels: [drover], body: "A PR someone labelled by hand"}

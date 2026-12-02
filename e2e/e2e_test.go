@@ -108,6 +108,101 @@ func TestCheckPrintsChainEdges(t *testing.T) {
 	}
 }
 
+// status runs against the mock repositories plus fixture.yaml: two chains
+// (repo-a -> repo-b and, after repo-b releases, repo-b -> repo-c) and one
+// labelled PR whose marker is missing.
+func TestStatusShowsRecursiveChains(t *testing.T) {
+	stdout, stderr, code := drover(t, "status", "--fixture", ".")
+	if code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", code, stderr)
+	}
+	for _, want := range []string{
+		"Repositories (3 enrolled)",
+		"org/repo-a/component-a@a1a1a1a",
+		"-> org/repo-b@master",
+		"merged #8",
+		"-> org/repo-c@master",
+		"pending",
+		"org/repo-c#3: no drover marker found",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output missing %q:\n%s", want, stdout)
+		}
+	}
+	// The docs-only merge and the master merge of repo-b are not events.
+	if strings.Contains(stdout, "a0a0a0a") || strings.Contains(stdout, "b0b0b0b") {
+		t.Errorf("non-events listed:\n%s", stdout)
+	}
+}
+
+// Each scenario file is a small story over the mock repositories; reconcile
+// prints the plan and the test pins the interesting lines.
+func TestReconcileScenarios(t *testing.T) {
+	tests := []struct {
+		scenario string
+		want     []string
+		notWant  []string
+	}{
+		{"fresh-release.yaml",
+			[]string{"org/repo-b@master attempt=1", "org/repo-b@release attempt=1", "(2 actions"},
+			[]string{"blocked"}}, // only the newest of three merges starts
+		{"queue.yaml",
+			[]string{"PR open and healthy", "blocked", "queued behind chain"},
+			[]string{"start-hop"}},
+		{"parallel.yaml",
+			[]string{"PR open and healthy", "start-hop", "(4 actions"},
+			[]string{"blocked"}},
+		{"behind-base.yaml",
+			[]string{"org/repo-b@master #7 attempt=1", "org/repo-b@release #8 attempt=3", "no attempt used"},
+			[]string{"escalate"}},
+		{"conflict-and-escalate.yaml",
+			[]string{"org/repo-b@master #7 attempt=2", "escalate", "org/repo-b@release #8"},
+			[]string{"start-hop"}},
+		{"human-edit.yaml",
+			[]string{"hands off", "start-hop", "org/repo-b@release attempt=1"},
+			[]string{"regenerate-hop"}},
+	}
+	for _, test := range tests {
+		t.Run(test.scenario, func(t *testing.T) {
+			stdout, stderr, code := drover(t, "reconcile", "--fixture", ".",
+				"--scenario", filepath.Join("scenarios", test.scenario))
+			if code != 0 {
+				t.Fatalf("exit %d\nstderr: %s", code, stderr)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("output missing %q:\n%s", want, stdout)
+				}
+			}
+			for _, notWant := range test.notWant {
+				if strings.Contains(stdout, notWant) {
+					t.Errorf("output has unexpected %q:\n%s", notWant, stdout)
+				}
+			}
+		})
+	}
+}
+
+// fixture.yaml already carries a started chain for each repo, so a pass over it
+// only looks at what those chains still need.
+func TestReconcileDefaultFixtureOnlyContinuesTheChains(t *testing.T) {
+	stdout, stderr, code := drover(t, "reconcile", "--fixture", ".")
+	if code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", code, stderr)
+	}
+	// The repo-a chain is complete; the one new thing is repo-b's own release
+	// starting the hop into repo-c.
+	if strings.Count(stdout, "start-hop") != 1 || !strings.Contains(stdout, "org/repo-c@master") {
+		t.Fatalf("expected exactly the repo-b -> repo-c hop to start:\n%s", stdout)
+	}
+}
+
+func TestStatusNeedsAScope(t *testing.T) {
+	if _, stderr, code := drover(t, "status"); code != 1 || !strings.Contains(stderr, "--owner") {
+		t.Errorf("exit %d, stderr: %s", code, stderr)
+	}
+}
+
 // Process exit codes (as opposed to run()'s return value) for a broken repo.
 func TestExitCodes(t *testing.T) {
 	bad := t.TempDir()
@@ -127,7 +222,7 @@ func TestExitCodes(t *testing.T) {
 		{"invalid contract", []string{"contract", "check", bad}, 1},
 		{"missing argument", []string{"contract", "check"}, 2},
 		{"unknown command", []string{"bogus"}, 2},
-		{"not implemented", []string{"reconcile"}, 2},
+		{"reconcile needs a scope", []string{"reconcile"}, 1},
 		{"help", []string{"--help"}, 0},
 	}
 	for _, tt := range tests {

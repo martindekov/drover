@@ -15,6 +15,17 @@ const (
 	TriggerRelease = "release"
 )
 
+// Adoption modes (DESIGN.md Section 4.1). The target decides how the PRs
+// it receives from one upstream component are ordered.
+const (
+	// ModeBlock queues PRs: a new one waits while an earlier one from the same
+	// source component is open against the same target branch. The default.
+	ModeBlock = "block"
+	// ModeParallel opens every PR at once; later ones that conflict after an
+	// earlier one merges are repaired by the healing path.
+	ModeParallel = "parallel"
+)
+
 // Release is the parsed .github/drover/release.md.
 type Release struct {
 	Drover     string      `yaml:"drover"`
@@ -43,6 +54,8 @@ type Target struct {
 type Adopt struct {
 	Upstream  string `yaml:"upstream"`
 	Component string `yaml:"component"`
+	// Mode is ModeBlock (default when empty) or ModeParallel.
+	Mode string `yaml:"mode"`
 }
 
 // ParseRelease parses and validates a release.md.
@@ -131,6 +144,9 @@ func (r *Release) Validate() error {
 			if a.Component == "" {
 				return fmt.Errorf("%s: adopts %q needs a component", where, a.Upstream)
 			}
+			if a.Mode != "" && a.Mode != ModeBlock && a.Mode != ModeParallel {
+				return fmt.Errorf("%s: adopts %q has invalid mode %q (want block or parallel)", where, a.Upstream, a.Mode)
+			}
 		}
 	}
 	return nil
@@ -179,6 +195,9 @@ type Edge struct {
 	Branches []string
 	// TargetComponent is the target's component that adopts the source one.
 	TargetComponent string
+	// Mode is how the target wants PRs from this source ordered: ModeBlock or
+	// ModeParallel. Never empty on an allowed edge.
+	Mode string
 	// Reason explains a denial, for the broken-edge report.
 	Reason string
 }
@@ -213,10 +232,15 @@ func Consent(srcRepo string, src *Release, srcComponent, dstRepo string, dst *Re
 	for _, c := range dst.Components {
 		for _, a := range c.Adopts {
 			if a.Upstream == srcRepo && a.Component == srcComponent {
+				mode := a.Mode
+				if mode == "" {
+					mode = ModeBlock
+				}
 				return Edge{
 					Allowed:         true,
 					Branches:        append([]string(nil), target.Branches...),
 					TargetComponent: c.Name,
+					Mode:            mode,
 				}
 			}
 		}

@@ -64,8 +64,8 @@ Drover stores no state of its own. Every run rebuilds the picture from GitHub:
 Self-healing is part of the reconcile loop, not a separate system (it can also be invoked manually with `drover heal <pr-url>`).
 
 * **Validation failures** are repaired before a PR is opened, using the repository's `runbook.md` hints.
-* **Drift and conflicts** are found on later runs: if an open Drover PR becomes unmergeable or its checks fail, Drover *regenerates* the bump from the current base branch tip instead of resolving conflict hunks, then validates and force-pushes the Drover-owned branch.
-* **Attempt cap:** the attempt count lives on the PR marker. After the cap (default 3), Drover labels the PR `drover:needs-human`, records the last error in the tracking issue, and stops touching it.
+* **Drift and conflicts** are found on later runs: if an open Drover PR falls behind its base, becomes unmergeable or its checks fail, Drover *regenerates* the bump from the current base branch tip instead of resolving conflict hunks, then validates and force-pushes the Drover-owned branch.
+* **Attempt cap:** the attempt count lives on the PR marker and only repair work uses it (fixing conflicts, failed gates or checks), because the cap exists to bound AI spend. A PR that is merely behind its base is updated mechanically and costs no attempt. After the cap (default 3), Drover labels the PR `drover:needs-human`, records the last error in the tracking issue, and stops touching it.
 * **Human edits win:** if a non-bot commit lands on a Drover branch, Drover stops modifying that PR.
 * **Ambiguity stops the chain:** if markers are missing or inconsistent, Drover flags the hop instead of guessing.
 
@@ -171,7 +171,7 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full contract rules, trigger kinds 
 ### Phase 2.0: Autonomous Production & Emergency Paths
 * [ ] **Zero-Approval Hotfixes:** Auto-verify and auto-merge `is_emergency: true` P0 patch bumps recursively across the chain without human intervention. The emergency run is started explicitly by a human.
 * [ ] **Guardrails:** Deterministic gates outside the LLM (patch-only semver check, diff allowlist, `kubeconform`, protected-file blocks), plus agent sandboxing and network restrictions to mitigate prompt injection.
-* [ ] **Onboarding:** `drover init` to generate starter contracts via PR.
+* [ ] **Onboarding:** `drover init` (alias `drover lasso`) to generate starter contracts via PR. The agent follows a skill file fetched (pinned) from this repository and infers the release process from the target repository's own folders and commit history.
 * [ ] **Multi-Repo Rollout:** Onboard production repositories with standardized `release.md` and `runbook.md` contracts *(gated on the items above succeeding)*.
 * [ ] **Optional faster triggers:** a webhook that merely triggers `reconcile` sooner. Because reconcile is idempotent, a missed delivery costs nothing.
 

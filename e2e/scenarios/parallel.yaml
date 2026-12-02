@@ -1,0 +1,33 @@
+# Same as queue.yaml, but repo-b's contract (overridden here) adopts repo-a's
+# component with `mode: parallel`.
+# Expect: the second chain's hops start right away instead of being blocked.
+files:
+  - repo: org/repo-b
+    path: .github/drover/release.md
+    content: |
+      ---
+      drover: v1
+      components:
+        - name: component-a
+          paths: [charts/component-a/**]
+          trigger: merge
+          branches: [release]
+          targets:
+            - repo: org/repo-c
+              branches: [master]
+          adopts:
+            - upstream: org/repo-a
+              component: component-a
+              mode: parallel
+      ---
+      # Release plan: repo-b (parallel adopter)
+merged:
+  - {repo: org/repo-a, branch: master, number: 31, sha: d1d1d1d1, title: "Second change",
+     merged-at: 2026-12-02T00:00:00Z, files: [charts/component-a/values.yaml]}
+  - {repo: org/repo-a, branch: master, number: 30, sha: d0d0d0d0, title: "First change",
+     merged-at: 2026-12-01T00:00:00Z, files: [charts/component-a/values.yaml]}
+prs:
+  - {repo: org/repo-b, number: 7, labels: [drover],
+     marker: {origin: "org/repo-a@d0d0d0d0", component: component-a, hop: "org/repo-b@master", attempt: 1}}
+  - {repo: org/repo-b, number: 8, labels: [drover],
+     marker: {origin: "org/repo-a@d0d0d0d0", component: component-a, hop: "org/repo-b@release", attempt: 1}}
