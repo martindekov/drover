@@ -9,7 +9,7 @@ description: Implement the GitHub access interface, discovery of enrolled repos/
 DESIGN.md Sections 5 and 10, Section 11 M2, Section 13 (deviation entry on PAT).
 
 ## Build
-* `internal/ghapp` defines a small interface (not the go-github types):
+* `internal/gh` defines a small interface (not the go-github types):
   list enrolled repos (topic `drover`), get file at ref, list merged PRs or
   releases touching paths, search in-flight PRs by label, create/update PR,
   add label, get check status, create/update issue. Keep it minimal; add

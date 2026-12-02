@@ -1,0 +1,8 @@
+# A person pushed a commit to a conflicted Drover branch.
+# Expect: noop with "hands off" for that PR; the other hop still starts.
+merged:
+  - {repo: org/repo-a, branch: master, number: 30, sha: f0f0f0f0, title: "Update component-a chart",
+     merged-at: 2026-12-01T00:00:00Z, files: [charts/component-a/values.yaml]}
+prs:
+  - {repo: org/repo-b, number: 7, labels: [drover], conflicted: true, human-edited: true,
+     marker: {origin: "org/repo-a@f0f0f0f0", component: component-a, hop: "org/repo-b@master", attempt: 1}}

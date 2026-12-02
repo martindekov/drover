@@ -78,6 +78,7 @@ components:
     adopts:                          # what this component takes from upstream
       - upstream: org/repo-a
         component: component-a
+        mode: block                  # block (default) | parallel (Section 4.1)
 ---
 # Release plan: repo-b
 
@@ -217,6 +218,15 @@ How chains work:
 * A chain for an origin has *started* if any PR with the matching chain marker
   exists. If none exists, reconcile starts it by opening the first-hop PRs. No
   separate "seen events" store is needed.
+* **Which events may start a chain is decided by sequence, not by time.** For
+  each source repo, component and branch, the **cursor** is the newest event
+  whose chain has started. That event and every later one may open hops;
+  earlier ones never do (they stay history, though their existing PRs are
+  still looked after). A chain a human closed still counts as reached, so it is
+  not reopened. When no chain of the stream has started (first adoption), only
+  the newest event may start, so history from before the repository joined is
+  not replayed. Merge order within a branch comes from GitHub; nothing is
+  compared with the wall clock.
 * The change that is propagated is the **diff of the source repo from the
   previous origin to this one**, plus the new version, adopted according to the
   target's `adopts.track` rule and its `runbook.md`.
@@ -241,11 +251,21 @@ How chains work:
 
 ### 4.1 Parallel chains: supersession and ordering (PROPOSED)
 
-**Phase 1 implements only the simple rule:** a hop is `blocked` while an
-earlier Drover PR from the same source component is still open against the
-same target repo and branch (the queue behaviour below, applied to every
-trigger). Supersession and the emergency exceptions are designed here but
-built later (Section 15).
+**Phase 1 implements the queue rule with a per-target switch.** The receiving
+repository chooses how PRs from one upstream component are ordered, in its
+`adopts` entry (`mode`, a field because code must decide it on every run
+without a model):
+
+* `block` (default): a hop is `blocked` while an earlier Drover PR from the
+  same source component is still open against the same target repo and
+  branch (the queue behaviour below, applied to every trigger).
+* `parallel`: every chain opens its PRs at once. PRs that touch the same
+  files conflict once an earlier one merges; the healing path repairs them
+  (conflicts use an attempt, a PR that is merely behind does not, Section 6).
+  Choose it when the bumps do not collide, or when conflicts are cheap to fix.
+
+Supersession and the emergency exceptions are designed here but built later
+(Section 15).
 
 Many chains can be in flight at once, including several through the same
 repositories. A chain is not a process; it is the set of PRs sharing one chain
@@ -333,9 +353,16 @@ For a hop (`source release` -> `target repo@branch`):
 8. On cap exhaustion: label `drover:needs-human`, record the last error in the
    tracking issue, stop touching the PR.
 
-Healing an existing PR (base moved or checks failed) is the same procedure
-re-run from the current base tip ("regenerate, do not merge"), with `attempt`
-incremented in the marker. A non-bot commit on the branch means: do nothing.
+Healing an existing PR is the same procedure re-run from the current base tip
+("regenerate, do not merge"). A non-bot commit on the branch means: do nothing.
+
+What counts against the attempt cap follows what costs AI credits. The cap
+exists so repair loops cannot burst the budget, so only **repair work** uses
+an attempt: fixing merge conflicts, failed gates, failed checks. A
+**mechanical update**, where the base branch moved but the PR still merges
+cleanly (it is only *behind*), re-applies the hop from the new tip with the
+same `attempt` and can never escalate. Reruns and infra errors do not count
+either (Section 6.1).
 
 ### 6.1 AI-assisted failure triage (PROPOSED)
 
@@ -470,7 +497,8 @@ The issue is a *view*; the PR markers are the source of truth.
 cmd/drover/            main, flag parsing, subcommands
 internal/contract/     parse release.md / runbook.md frontmatter
 internal/marker/       encode/decode PR markers, chain ID derivation
-internal/ghapp/        App auth: installation tokens
+internal/gh/           GitHub access: Client interface, go-github implementation, the one token source (App auth later)
+internal/gh/fake/      in-memory Client and fixture loader, for tests and `--fixture`
 internal/discover/     enrolled repos, releases, in-flight PR search
 internal/reconcile/    the state machine: decide next action per chain
 internal/hop/          clone, branch, run agent, validate, push, open PR
@@ -510,7 +538,7 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 Each milestone is independently testable and should land with tests.
 
-**Status: M0 done (CI green), M1 done. Hack-week Day 1 complete (PRs #4, #5); next is Day 2 (see docs/day-1.md).** Update this line (for example "M0, M1
+**Status: M0 done (CI green), M1 done, M2 done (PAT/gh token; verified against three synthetic private repos for enrolment, contracts and merged-PR events), M3 done (cursor, attempt rules and block/parallel included). Next is Day 3 (hop-validate, hop). See docs/day-1.md; Day 2 notes follow in docs/day-2.md.** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
 **Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
@@ -540,8 +568,8 @@ init`, gh-aw spike, GitHub App auth.
 * **M3 - Reconcile decisions.** `internal/reconcile` turns observed state into
   actions (start chain, advance hop, block, heal, escalate, flag ambiguity).
   Fully unit-tested with fake state, including cycles, the attempt cap,
-  `blocked` on failing preconditions (no attempt consumed), and the Phase 1
-  queue rule from Section 4.1. Supersession tests belong to Section 15.
+  `blocked` on failing preconditions (no attempt consumed), the cursor
+  (Section 4), and the queue rule with `block`/`parallel` from Section 4.1. Supersession tests belong to Section 15.
 * **M4 - One hop with a scripted runner.** Clone, branch, run
   `preconditions`, run a scripted test runner in place of the agent (it
   performs the scenario's directory copy and version edit), run `gates`,
@@ -564,10 +592,49 @@ init`, gh-aw spike, GitHub App auth.
 
 ## 12. Open questions
 
+* **Contracts outside the repository.** Wanted: use Drover on a project that
+  has not adopted it, with the contract in a git-ignored place (for example
+  `.bin/`) for local runs only. Changing the path constant is not enough:
+  discovery reads `release.md` from the remote default branch through the API,
+  and an ignored file is not there. The likely design is a local contract
+  directory (flag or `DROVER_CONTRACT_DIR`, laid out as `<owner>/<repo>/`)
+  that overrides what GitHub returns for `release.md` and `runbook.md`, plus
+  enrolment by the presence of that directory so the repository needs no
+  topic. Both sides of an edge are then authored locally, which keeps the
+  consent rule intact for that run. This is for local execution only: the
+  directory is never read by an instance run. Not built.
+* `drover release <repo>@<ref>` (non-emergency oneshot): treat a named origin
+  as an event and run only that chain. Wanted later; reconcile takes events as
+  data, so it should need no redesign.
+* `drover graph`: static topology of components and broken edges from the
+  `release.md` files (Section 2); offline-capable like `contract check`.
+* Failing checks on a Drover PR are not detected yet (needs a check-status
+  method on `gh.Client`); only conflicts and "behind base" are.
+* **Source event discovery lists the last 30 merged PRs per branch and fetches
+  each one's files.** Wasteful, and a long gap of un-started events could fall
+  outside the window. Planned replacement (spiked on real repositories on Day
+  2, not built): list commits with GitHub's server-side path filter
+  (`GET /commits?sha=<branch>&path=<component path>`), newest first, resolve
+  each commit to its PR (`GET /commits/{sha}/pulls`, which gives the merge
+  commit used for the chain ID), dedupe by PR, and stop at the first event whose
+  chain has started (the cursor). Findings: the path filter returns the PR's own
+  commit, not the merge commit; only merge commits were tested, so squash and
+  rebase merges must be checked first. Drover's own PRs are already found by
+  label, marker and branch name, never by scanning.
+* Tag and release triggers are not discovered yet.
+* `gh/github.go` is verified against real GitHub for repository search,
+  file reads and merged-PR events. `SearchPRs` (Drover PR search), conflict,
+  behind-base and human-edit detection are not exercised yet: they need Drover
+  PRs, which appear with M4.
+* Real-repository contracts must name repositories as `<owner>/<repo>`; the
+  e2e mocks use `org/...`. Copying a mock verbatim gives broken edges.
+
 * Per-branch mapping between source and target branches (Section 2).
 * The `path` trigger: exact semantics (file content change vs any touch) and
   how a human requests a release in practice.
-* How the very first adoption (no previous origin) is diffed and bumped.
+* How the very first adoption (no previous origin) is diffed and bumped. Which
+  event starts it is settled (the newest one, Section 4); what diff it carries
+  is not.
 * Commit sign-off: some repositories require DCO-style `Signed-off-by` lines.
   Whose identity may a bot sign with, and is a DCO check required? Verify per
   target.
@@ -653,6 +720,55 @@ Settled:
   the agent, no self-modification) are enforced in code, because they must
   hold when the model is wrong. See Section 6.1.
 
+* **M2/M3 choices (hack week Day 2, to revisit):**
+  * The GitHub package is `internal/gh` (renamed from the planned `ghapp`),
+    one file per concept: `gh.go` (the `Client` interface), `github.go`
+    (go-github), `token.go`. The in-memory client and the fixture loader live
+    in the separate `internal/gh/fake` package, the way Harvester keeps its
+    `fakeclients`. Agent runners will live in `internal/agent`, not here.
+  * `gh.Token` is the only place a credential is looked up, through the GitHub
+    CLI's own library (`cli/go-gh` `auth.TokenForHost`: `GH_TOKEN` or
+    `GITHUB_TOKEN`, then gh's config, then the keyring). Searches are scoped by
+    `--owner`, never across all of GitHub.
+  * The fake stays hand-written and state-based, not generated: scenarios are
+    data, which expectation mocks (mockgen) would make harder to read.
+    `github.go` itself is tested over HTTP with `go-github-mock`, which needs
+    go-github v73.
+  * Paging goes through one generic helper (`pages`) instead of per-call loops.
+  * The behind-base check compares by head commit SHA, because Drover branch
+    names contain slashes and do not belong in a compare URL.
+  * The same binary serves local and remote use; they differ only in token
+    source and runner wiring. Local, human-driven use is the primary mode this
+    week. `drover reconcile --interval <d>` loops locally; M7 (scheduled
+    Actions workflow) is optional.
+  * `Client` has read methods only (repos by topic, file at ref, merged PRs
+    with files, PRs by label); write methods arrive with the hop milestone.
+  * Discovery reads only `release.md` (default branch); `runbook.md` is read by
+    the hop code. Only the `merge` trigger is discovered; `tag` and `release`
+    are reported as notes and skipped.
+  * `reconcile.Reconcile(observed, config)` is pure. It decides `blocked` only by the
+    queue rule. A failing precondition is found by the hop code when it runs
+    `StartHop`, which reports the hop blocked without consuming an attempt.
+  * Cycle protection follows `includes` through merged Drover PRs: a hop into a
+    repository where an ancestor chain originated, or a repo@branch an ancestor
+    already touched, is a noop.
+  * Which events may start a chain is decided by **sequence**: the cursor
+    (Section 4) replaces the time window (`--since`) first built. Reason: a
+    window is arbitrary and clock-dependent, while "how far the chain got" is
+    already recorded in the PR markers. Statelessness is kept.
+  * **Attempts count repair only.** Conflicts use an attempt; a PR that is
+    merely behind its base is updated mechanically with the same attempt and
+    never escalates. Reason: the cap bounds AI spend, and a plain update costs
+    none. PR state is `Behind` (compared commits) and `Conflicted` (GitHub's
+    `dirty`). A human commit means any commit by someone other than the PR
+    author.
+  * `adopts` gains `mode: block | parallel` (default `block`), chosen by the
+    **receiving** repository because it knows whether its bumps collide.
+    `parallel` skips the queue rule and relies on healing for conflicts.
+  * `drover reconcile` currently prints the plan and executes nothing.
+  * `--fixture <dir> [--scenario <file>]` runs commands against mock
+    repositories instead of GitHub. `e2e/fixture.yaml` and `e2e/scenarios/`
+    are the showcase.
 * **M1 contract and marker choices (hack week, to revisit):**
   * Unknown keys in `release.md` / `runbook.md` frontmatter are parse errors
     (`KnownFields(true)`), which is stricter than the additive-fields rule in
@@ -690,7 +806,7 @@ Settled:
 
 Proposed (sections above): component-level edges with `paths`; `preconditions`
 (blocked) separate from `gates` (broken); `DROVER_*` environment instead of a
-template engine; Phase 1 queue-only with supersession deferred; consent rule for edges, immutable origins
+template engine; Phase 1 queue rule (per-target `block`/`parallel`) with supersession deferred; consent rule for edges, immutable origins
 (sha), chains linked by provenance (`includes`), ordered queue for per-change
 sources and supersession for aggregate sources, emergency trigger override,
 AI triage output schema and rerun-as-confirmation,
@@ -740,7 +856,7 @@ Captured so the direction is not lost; do not build before the Phase 1
 milestones pass.
 
 * **Supersession** for aggregate sources and the emergency exceptions
-  (Section 4.1). Phase 1 uses the queue-only rule.
+  (Section 4.1). Phase 1 uses the queue rule (`block` or `parallel`).
 * **Emergency path** (`drover release --emergency`), auto-merge and the
   deterministic merge gates (Phase 2 in the README).
 * **Triggers `tag` and `release`**, if Phase 1 proves `merge` with `paths`
@@ -762,9 +878,24 @@ milestones pass.
   a concrete failure shows the prose approach is unreliable for it.
 * **Webhook hints** that only trigger `reconcile` sooner.
 * **Scaling discovery** beyond tens of repositories (caching, hints).
-* **`drover init`**: an agent task that reads a repository and drafts its
-  `release.md` and `runbook.md` (and opens paired onboarding PRs for both
-  halves of an edge) for the owners to review.
+* **`drover init`**, with `drover lasso` as an alias (a cobra alias on the same
+  command): an agent task that reads a
+  repository and drafts its `release.md` and `runbook.md` (and opens paired
+  onboarding PRs for both halves of an edge) for the owners to review. How it
+  is meant to work:
+  * The instructions are a skill file kept in Drover's own repository, for
+    example `skills/adopt/SKILL.md`. `drover init` fetches it (from the raw
+    file URL) and gives it to the agent, so improving onboarding means editing
+    one markdown file, not releasing a new binary.
+  * The agent infers the release process from the repository itself: the
+    folders that look like release artifacts (`charts/`, `deployment/` and
+    similar), the history of commits touching them, tags and branch names. It
+    then writes the two contract files. Drover validates them with the same
+    parser as `drover contract check` before showing them.
+  * The skill is instructions for an agent, so it is trusted input. Fetch a
+    pinned tag or commit, never a moving branch, and show which version was
+    used. Generated files are a proposal reviewed by humans, never applied
+    silently.
 * **Release trains.** A train declares a goal (which components at which
   versions make up a release), ordering and gating across chains, cut-off
   points, human decision points, and non-PR steps (create a branch or tag,

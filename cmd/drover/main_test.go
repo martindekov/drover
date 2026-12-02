@@ -17,13 +17,14 @@ func TestRun(t *testing.T) {
 		{"help flag", []string{"--help"}, 0, "reconcile", ""},
 		{"help command", []string{"help"}, 0, "status", ""},
 		{"no command", nil, 2, "Usage:", ""},
-		{"reconcile stub", []string{"reconcile"}, 2, "", "not implemented"},
-		{"status stub", []string{"--dry-run", "status"}, 2, "", "not implemented"},
+		{"global flag before command", []string{"--dry-run", "reconcile"}, 1, "", "--owner"},
 		{"unknown command", []string{"bogus"}, 2, "", "unknown command"},
-		{"flag after command", []string{"reconcile", "--dry-run"}, 2, "", "not implemented"},
-		{"config flag", []string{"--config", "x.yaml", "status"}, 2, "", "not implemented"},
+		{"flag after command", []string{"reconcile", "--dry-run"}, 1, "", "--owner"},
+		{"config flag", []string{"--config", "x.yaml", "reconcile"}, 1, "", "--owner"},
+		{"status without scope", []string{"status"}, 1, "", "--owner"},
 		{"bad flag", []string{"--nope"}, 2, "", "unknown flag"},
-		{"stub rejects args", []string{"status", "extra"}, 2, "", "Usage:"},
+		{"reconcile rejects args", []string{"reconcile", "extra"}, 2, "", "Usage:"},
+		{"status rejects args", []string{"status", "extra"}, 2, "", "Usage:"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

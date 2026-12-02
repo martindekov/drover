@@ -1,0 +1,14 @@
+# Two releases of component-a in a row, the first one's PRs still open. repo-b
+# uses the default block mode.
+# Expect: the first chain's hops are left alone, the second chain is blocked
+# behind it (Section 4.1 queue rule).
+merged:
+  - {repo: org/repo-a, branch: master, number: 31, sha: d1d1d1d1, title: "Second change",
+     merged-at: 2026-12-02T00:00:00Z, files: [charts/component-a/values.yaml]}
+  - {repo: org/repo-a, branch: master, number: 30, sha: d0d0d0d0, title: "First change",
+     merged-at: 2026-12-01T00:00:00Z, files: [charts/component-a/values.yaml]}
+prs:
+  - {repo: org/repo-b, number: 7, labels: [drover],
+     marker: {origin: "org/repo-a@d0d0d0d0", component: component-a, hop: "org/repo-b@master", attempt: 1}}
+  - {repo: org/repo-b, number: 8, labels: [drover],
+     marker: {origin: "org/repo-a@d0d0d0d0", component: component-a, hop: "org/repo-b@release", attempt: 1}}

@@ -112,6 +112,20 @@ components:
     targets: [{repo: org/y}]
 ---
 `, "no branches"},
+		{"adopts parallel", `---
+drover: v1
+components:
+  - name: x
+    adopts: [{upstream: org/y, component: z, mode: parallel}]
+---
+`, ""},
+		{"adopts invalid mode", `---
+drover: v1
+components:
+  - name: x
+    adopts: [{upstream: org/y, component: z, mode: fast}]
+---
+`, "invalid mode"},
 		{"duplicate component", `---
 drover: v1
 components:
@@ -225,6 +239,18 @@ func TestConsent(t *testing.T) {
 	t.Run("b to c allowed", func(t *testing.T) {
 		e := Consent("org/repo-b", b, "component-a", "org/repo-c", c)
 		if !e.Allowed || e.TargetComponent != "consumer" || strings.Join(e.Branches, ",") != "master" {
+			t.Fatalf("edge = %+v", e)
+		}
+	})
+	t.Run("mode defaults to block", func(t *testing.T) {
+		if e := Consent("org/repo-a", a, "component-a", "org/repo-b", b); e.Mode != ModeBlock {
+			t.Fatalf("mode = %q", e.Mode)
+		}
+	})
+	t.Run("target asks for parallel", func(t *testing.T) {
+		parallel := mustRelease(t, strings.Replace(releaseB,
+			"component: component-a", "component: component-a\n        mode: parallel", 1))
+		if e := Consent("org/repo-a", a, "component-a", "org/repo-b", parallel); !e.Allowed || e.Mode != ModeParallel {
 			t.Fatalf("edge = %+v", e)
 		}
 	})

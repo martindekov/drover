@@ -1,0 +1,11 @@
+# First adoption: three merges in repo-a touched the component, but no chain has
+# started yet, so only the newest is a release event worth acting on.
+# Expect: start-hop for repo-b@master and repo-b@release for the newest merge
+# only; the two older merges are history (no cursor yet, nothing replayed).
+merged:
+  - {repo: org/repo-a, branch: master, number: 32, sha: c2c2c2c2, title: "Newest change",
+     merged-at: 2026-12-03T00:00:00Z, files: [charts/component-a/values.yaml]}
+  - {repo: org/repo-a, branch: master, number: 31, sha: c1c1c1c1, title: "Older change",
+     merged-at: 2026-12-02T00:00:00Z, files: [charts/component-a/values.yaml]}
+  - {repo: org/repo-a, branch: master, number: 30, sha: c0c0c0c0, title: "Oldest change",
+     merged-at: 2026-12-01T00:00:00Z, files: [charts/component-a/values.yaml]}
