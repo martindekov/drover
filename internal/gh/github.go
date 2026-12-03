@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/go-github/v73/github"
@@ -240,7 +241,9 @@ func (client *GitHub) behindBase(ctx context.Context, owner, name string, pull *
 }
 
 // humanEdited reports whether any commit on the PR was authored by someone
-// other than the PR's author.
+// other than whoever authored its first commit. The first commit is always
+// Drover's, so this does not depend on which identity Drover commits as, and
+// the PR author (the token's owner) is not the commit author.
 func (client *GitHub) humanEdited(ctx context.Context, owner, name string, pull *github.PullRequest) (bool, error) {
 	options := &github.ListOptions{PerPage: 100}
 	commits, err := pages(options, func() ([]*github.RepositoryCommit, *github.Response, error) {
@@ -249,12 +252,13 @@ func (client *GitHub) humanEdited(ctx context.Context, owner, name string, pull 
 	if err != nil {
 		return false, fmt.Errorf("list commits of %s/%s#%d: %w", owner, name, pull.GetNumber(), err)
 	}
-	for _, commit := range commits {
-		if commit.GetAuthor().GetLogin() != pull.GetUser().GetLogin() {
-			return true, nil
-		}
+	if len(commits) == 0 {
+		return false, nil
 	}
-	return false, nil
+	droverEmail := commits[0].GetCommit().GetAuthor().GetEmail()
+	return slices.ContainsFunc(commits, func(commit *github.RepositoryCommit) bool {
+		return commit.GetCommit().GetAuthor().GetEmail() != droverEmail
+	}), nil
 }
 
 func splitRepo(repo string) (owner, name string, err error) {
