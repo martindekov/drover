@@ -209,6 +209,7 @@ Detection must be possible through the GitHub API without a model:
 | trigger   | event                                                   | origin sha               |
 |-----------|---------------------------------------------------------|--------------------------|
 | `merge`   | PR merged into a listed branch that touches `paths`     | merge commit             |
+| `manual`  | `drover release <repo>@<sha>` or a `workflow_dispatch` run (PROPOSED, not built, see Section 15) | the given sha |
 | `tag`     | new tag matching `tag-pattern`                          | commit the tag points to |
 | `release` | published GitHub Release                                | commit of its tag        |
 
@@ -554,7 +555,7 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 Each milestone is independently testable and should land with tests.
 
-**Status: M0 done (CI green), M1 done, M2 done (PAT/gh token; verified against three synthetic private repos for enrolment, contracts and merged-PR events), M3 done (cursor, attempt rules and block/parallel included). Next is Day 3 (hop-validate, hop). See docs/day-1.md; Day 2 notes follow in docs/day-2.md.** Update this line (for example "M0, M1
+**Status: M0 done (CI green), M1 done, M2 done (PAT/gh token; verified against three synthetic private repos for enrolment, contracts and merged-PR events), M3 done (cursor, attempt rules and block/parallel included). Day 3: hop-validate and M4 (hop, scripted runner, `drover reconcile` executes) done, tested offline against local bare repositories and verified on the real synthetic repos (dry-run, PRs opened, second run healthy); regenerate, escalate and ListChecks are offline-only. Day 3 design decisions (dispatch trigger, M6b trace, cancel) are recorded but not built. Next is Day 4: the dispatch trigger `drover release`, M6b trace, then the agent runner (M5) and demo rehearsal; the order is in docs/day-3.md. See docs/day-1.md, docs/day-2.md and docs/day-3.md.** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
 **Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
@@ -602,6 +603,16 @@ init`, gh-aw spike, GitHub App auth.
   upstream hop merges and the next repo's own trigger fires, regenerate a
   drifted PR, escalate at the attempt cap, maintain the tracking issue. Reruns
   and infra errors must not consume heal attempts.
+* **M6b - Trace and readable output (planned Day 4 or later).** Group the output
+  of `drover reconcile` and `drover status` by chain with a header (origin,
+  component, source PR title), hide history before the cursor unless `--all`, and
+  add `drover status --trace <chain-or-sha>`: for one chain or origin commit it
+  prints the event, the upstream chains it includes, every hop with PR number
+  and state, and the reason of each decision (cursor, queue rule, blocked
+  precondition, closed by a human). Pure presentation over `discover` and
+  `reconcile`; no GitHub or decision changes. Done when a run against the
+  synthetic repos shows one chain per block and `--trace` explains why repo-c is
+  blocked.
 * **M7 - Instance workflow.** Scheduled Actions workflow that mints the token
   and runs `drover reconcile` with a `concurrency` group. Done when the
   Section 16 scenario, built from synthetic repositories, completes with no
@@ -620,15 +631,40 @@ init`, gh-aw spike, GitHub App auth.
   topic. Both sides of an edge are then authored locally, which keeps the
   consent rule intact for that run. This is for local execution only: the
   directory is never read by an instance run. Not built.
-* `drover release <repo>@<ref>` (non-emergency oneshot): treat a named origin
-  as an event and run only that chain. Wanted later; reconcile takes events as
-  data, so it should need no redesign.
+* `drover release <repo>@<sha>` (non-emergency oneshot): treat a named origin
+  as an event and run that chain. Now the preferred trigger (Section 15).
+* **`drover cancel <chain>`** (found on Day 3, not designed or built): stop a
+  whole chain by closing its open PRs with a comment, deleting the Drover
+  branches and leaving the closed PRs as the record. Today a human closing a PR
+  cancels only that hop, and a closed PR is never reopened (Section 4). Closing
+  a chain's tracking issue is meant to halt it (Section 8, M6) but that issue
+  does not exist yet.
+* **Retrying a closed or failed chain** is not possible today: a closed PR keeps
+  its marker, so the chain counts as started, and re-injecting the same origin
+  (`drover release`) would hit the same chain ID. Only a new event starts new
+  work. Decide whether a retry creates a new attempt of the same chain or a new
+  chain (for example `drover retry <chain>`).
+* **Reading the output** (planned as M6b, Section 11). `drover reconcile` and `drover status` print every
+  chain, including history, in one list. Wanted: group by chain with a header
+  (origin, component, event PR), hide history by default, and a trace of one
+  chain or origin commit (for example `drover status --trace <sha-or-chain>`)
+  showing its lineage, hops, PRs and why each action was decided.
+* **The `drover` label is overloaded.** It means "this is a Drover PR", so a
+  human who puts it on their own PR gets `flag-ambiguity (no drover marker
+  found)` until it is removed. The release trigger is a dispatch, not a label
+  (Section 15), so nothing else needs this label.
 * `drover graph`: static topology of components and broken edges from the
   `release.md` files (Section 2); offline-capable like `contract check`.
-* Failing checks on a Drover PR are not detected yet (needs a check-status
-  method on `gh.Client`); only conflicts and "behind base" are.
+* Failing checks on a Drover PR are not acted on yet: `gh.Client.ListChecks`
+  exists (Day 3) but reconcile and discovery do not call it, so only conflicts
+  and "behind base" are detected. Wiring it in is the step that makes
+  `wait-for` and Section 6.1 triage real.
 * **Source event discovery lists the last 30 merged PRs per branch and fetches
-  each one's files.** Wasteful, and a long gap of un-started events could fall
+  each one's files.** Decided on Day 3 to keep it for the proof of concept
+  (pragmatic enough) and to treat a not-yet-visible PR as "retry on the next
+  run", for example `--interval 5m`: on Day 2 a merged PR was missing from
+  listings for about 20 minutes, and the UI also showed fewer PRs than
+  existed. Replace it only when this proves a problem. Wasteful, and a long gap of un-started events could fall
   outside the window. Planned replacement (spiked on real repositories on Day
   2, not built): list commits with GitHub's server-side path filter
   (`GET /commits?sha=<branch>&path=<component path>`), newest first, resolve
@@ -643,10 +679,15 @@ init`, gh-aw spike, GitHub App auth.
   how a human requests a release in practice.
 * How the very first adoption (no previous origin) is diffed and bumped. Which
   event starts it is settled (the newest one, Section 4); what diff it carries
-  is not.
-* Commit sign-off: some repositories require DCO-style `Signed-off-by` lines.
-  Whose identity may a bot sign with, and is a DCO check required? Verify per
-  target.
+  is not. The hop code does not compute an upstream diff yet (Section 6 step
+  3): the runner gets the upstream checkout and the release notes only. A
+  deliberate dispatch trigger with an explicit base (Section 15) is the likely
+  answer.
+* Co-author on Drover commits: the approver should appear as `Co-authored-by`
+  (Section 13, Day 3), but who the approver is (the author of the source PR, the
+  person who labelled it, the PR reviewer) is not decided and not built.
+* Whether a DCO check is required on a given target, and whether the bot
+  identity passes it. Verify per target.
 * Overlap with existing automation (dependency bots, backport bots) on the
   same repositories; which owns which branches.
 * Who moves a branch to a new version series (for example 1.10.0 -> 1.11.0)
@@ -769,8 +810,10 @@ Settled:
     merely behind its base is updated mechanically with the same attempt and
     never escalates. Reason: the cap bounds AI spend, and a plain update costs
     none. PR state is `Behind` (compared commits) and `Conflicted` (GitHub's
-    `dirty`). A human commit means any commit by someone other than the PR
-    author.
+    `dirty`). A human commit means any commit whose author differs from the
+    PR's first commit, which is Drover's (Day 3: the first version compared with
+    the PR author, which is the token's owner and not the bot identity, so every
+    Drover PR looked human-edited on real GitHub).
   * `adopts` gains `mode: block | parallel` (default `block`), chosen by the
     **receiving** repository because it knows whether its bumps collide.
     `parallel` skips the queue rule and relies on healing for conflicts.
@@ -778,6 +821,50 @@ Settled:
   * `--fixture <dir> [--scenario <file>]` runs commands against mock
     repositories instead of GitHub. `e2e/fixture.yaml` and `e2e/scenarios/`
     are the showcase.
+* **M4 and validate choices (hack week Day 3, to revisit):**
+  * `internal/validate` runs commands with `sh -c` in their own process group
+    (a timeout kills children), a scrubbed environment (`PATH`, `LANG`, a
+    temporary `HOME` and the `DROVER_*` variables, never a token or the `gh`
+    configuration) and a capped output buffer. The network is **not**
+    restricted: real isolation (bwrap is installed on the development machine)
+    is a recorded follow-up. Protected paths always include workflows and
+    `*secret*.yaml` manifests besides the runbook's list, and `ChangedFiles`
+    reports both sides of a rename so moving a file out of a protected
+    directory is caught.
+  * `internal/hop` executes one action: clone target (single branch) and source
+    (at the origin sha), branch `drover/<chain>/<branch>`, preconditions (fail
+    -> `blocked`, no agent, no attempt), runner, gates (on failure the output
+    goes back to the runner as feedback, up to the runbook's `max-attempts`),
+    protected paths, `git commit -s`, push, open or update the PR. `--dry-run`
+    stops before the push and returns the diff. Outcomes: opened, updated,
+    blocked, unchanged, rejected, failed, escalated, dry-run, skipped. Runner
+    errors are errors, not failures, so they use no attempt.
+  * The runbook is read from the target checkout at the base tip (not the
+    default branch), so a branch can carry its own procedure.
+  * Duplicate-PR guard: `FindPR` reads the PR list by head branch (consistent,
+    unlike search) before a `StartHop` builds anything; an existing PR makes it
+    a skipped action. A leftover branch without a PR is rebuilt and force
+    pushed. Drover branches are force pushed on regeneration, which is safe
+    because reconcile never regenerates a PR a human edited.
+  * Git credentials travel in `GIT_CONFIG_*` environment variables
+    (`http.extraheader`), never in arguments or the remote URL. Only Drover's
+    own git commands get them; the runner and sandboxed commands do not.
+  * Commit identity and sign-off: commits are authored and signed off by a bot
+    identity (default `Drover <drover@drover.invalid>`, flag `--identity`; a `<name>@users.noreply.github.com` address would link the commits to whoever owns that GitHub username, found on the first real run), the way a
+    merge bot does it. The approver is meant to be `Co-authored-by` and merges
+    manually; the co-author part is not built (Section 12).
+  * `gh.Client` gained `FindPR`, `CreatePR` (labels added after creation; GitHub
+    creates unknown labels), `UpdatePRBody`, `AddLabels` and `ListChecks`. The
+    fake records `Created` and `Updated` calls itself instead of adding a
+    generated mock (`moq`), which was planned on Day 2 and turned out not to be
+    needed.
+  * The scripted runner (`internal/agent`) copies `charts/<component>` from the
+    upstream checkout and sets the chart version: `0.0.0-dev` except on the
+    `release` branch, where the `-dev.N` counter of the base is incremented.
+    `drover reconcile --runner scripted` is the only runner until Day 4.
+  * `drover reconcile` executes against real GitHub and prints each outcome.
+    With `--fixture` it still only prints the plan, because the mock
+    repositories are not git remotes.
 * **M1 contract and marker choices (hack week, to revisit):**
   * Unknown keys in `release.md` / `runbook.md` frontmatter are parse errors
     (`KnownFields(true)`), which is stricter than the additive-fields rule in
@@ -869,6 +956,17 @@ private repositories (or over a mocked HTTP API in `internal/gh` tests):
   token lookup through the `gh` login.
 * **Verified only against the mock:** PR search by label, the conflicted,
   behind and human-edited flags, pagination.
+* **Verified on real GitHub (Day 3, three synthetic repos):** the whole hop
+  (clone, branch, preconditions, scripted edit, gates, signed-off commit, push,
+  `CreatePR`, labels), `FindPR`-based dry-run planning, `SearchPRs` with the
+  marker round trip (a second run reports `PR open and healthy`), the closed-PR
+  rule (a human-closed PR is never reopened) and the human-edit flag. Two bugs
+  only real GitHub showed: a `users.noreply.github.com` commit email links the
+  commits to an unrelated account, and comparing commit authors with the PR
+  author made every Drover PR look human-edited (Section 13).
+* **Still not verified on real GitHub:** `UpdatePRBody` and `AddLabels` of the
+  regenerate and escalate paths, `ListChecks`, conflict and behind-base
+  detection on a Drover PR (slashed branch), and squash or rebase merges.
 * **Unverified, from memory or documentation not yet checked:** search results
   lag behind newly created PRs (a duplicate-PR risk, so also check the branch
   name before creating a PR); `mergeable_state` is computed lazily and can be
@@ -885,6 +983,44 @@ milestones pass.
   (Section 4.1). Phase 1 uses the queue rule (`block` or `parallel`).
 * **Emergency path** (`drover release --emergency`), auto-merge and the
   deterministic merge gates (Phase 2 in the README).
+* **Dispatch trigger (the deliberate release), preferred.** Decided on Day 3:
+  the human decides when work is good to release, after merging as many PRs as
+  they like. Release is an explicit action on a commit: `drover release
+  <repo>@<sha> [--base <sha>]`, run from a terminal or from a `workflow_dispatch`
+  workflow (the "Run workflow" button or `gh workflow run`, with `sha` and
+  `base` as inputs). A label or comment on the merged PR was considered and
+  dropped: both need Drover to discover the request by polling (an extra call per
+  PR, the last-30 window, search lag), a comment can be edited, and a label would
+  collide with the `drover` label that marks Drover's own PRs. A dispatch hands
+  Drover the request as data, with the actor recorded by Actions and write access
+  required by GitHub.
+  * The injected origin is `repo@sha#component`, so the chain ID, markers and
+    cursor are unchanged. Reconcile already takes events as data.
+  * **Merging is not releasing.** Unlabelled, undispatched merges are
+    accumulated work. A release is a commit, so everything merged before it on
+    that branch is part of it (like a tag). Cherry-picking one PR out of the
+    middle is not supported.
+  * **The diff.** Code computes the range `base..sha` and gives the runner both
+    the range (what changed) and the snapshot at `sha` (ground truth). The
+    scripted runner uses the snapshot; an AI runner uses the range to carry the
+    change into a layout that differs. The runner decides only how to apply it,
+    never whether or what to release. `base` defaults to the origin sha in the
+    marker of the latest Drover PR for that component (state stays in GitHub);
+    `--base` overrides it and is required for the first release. This is the
+    answer to the first-adoption diff question (Section 12).
+  * **Who keeps going after the first hop.** The dispatch only starts the chain
+    (opens the first-hop PRs). Merging a Drover PR is the human's consent to
+    continue, and the next reconcile pass sees that merge as an event in the
+    receiving repo's stream and starts its hops. Reconcile runs on a schedule, on
+    a PR-merged workflow, or locally with `--interval`; each pass takes the next
+    safe step and is idempotent (same chain ID, `FindPR` before create).
+  * **Gap: a blocked request leaves no trace.** A hop that is blocked or fails
+    before a PR exists leaves nothing in GitHub, so a later scheduled pass cannot
+    know the release was requested. Rerunning the same dispatch is idempotent.
+    A durable fix is the per-chain tracking issue (Section 8, M6) created by the
+    dispatch, which also gives `drover cancel` a handle. Not decided.
+  * The source component may need `trigger: manual` (or no trigger) so scheduled
+    passes do not also treat its merges as events. Open. Not built.
 * **Triggers `tag` and `release`**, if Phase 1 proves `merge` with `paths`
   sufficient they can be added without redesign.
 * **Generated and binary output.** Declare `generated:` paths in the runbook
