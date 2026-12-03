@@ -27,6 +27,11 @@ type Client struct {
 	// Merged maps "repo@branch" to merged PRs, newest first.
 	Merged map[string][]gh.MergedPR
 	PRs    []gh.PR
+	// Checks maps "repo@ref" to the check runs of that commit or branch.
+	Checks map[string][]gh.Check
+	// Created and Updated record the write calls, in order (see write.go).
+	Created []gh.NewPR
+	Updated []string // "repo#number" of each UpdatePRBody call
 }
 
 // NewClient returns an empty Client.
@@ -35,6 +40,7 @@ func NewClient() *Client {
 		Topics: map[string][]string{},
 		Files:  map[string][]byte{},
 		Merged: map[string][]gh.MergedPR{},
+		Checks: map[string][]gh.Check{},
 	}
 }
 

@@ -135,8 +135,8 @@ func TestSearchPRsOpenPR(t *testing.T) {
 		}),
 		mock.WithRequestMatch(mock.GetReposCompareByOwnerByRepoByBasehead, github.CommitsComparison{BehindBy: github.Ptr(2)}),
 		mock.WithRequestMatch(mock.GetReposPullsCommitsByOwnerByRepoByPullNumber, []*github.RepositoryCommit{
-			{Author: &github.User{Login: github.Ptr("drover-bot")}},
-			{Author: &github.User{Login: github.Ptr("a-person")}},
+			{Commit: &github.Commit{Author: &github.CommitAuthor{Email: github.Ptr("drover@drover.invalid")}}},
+			{Commit: &github.Commit{Author: &github.CommitAuthor{Email: github.Ptr("person@example.org")}}},
 		}),
 	)
 
@@ -169,5 +169,78 @@ func TestSearchPRsMergedPRIsNotInspected(t *testing.T) {
 
 	if err != nil || len(prs) != 1 || !prs[0].Merged || prs[0].Conflicted || prs[0].Behind || prs[0].HumanEdited {
 		t.Fatalf("got %+v, %v", prs, err)
+	}
+}
+
+func TestFindPRNone(t *testing.T) {
+	client := newTestClient(mock.WithRequestMatch(mock.GetReposPullsByOwnerByRepo, []*github.PullRequest{}))
+
+	pr, err := client.FindPR(context.Background(), "org/repo-b", "drover/abc/master")
+
+	if err != nil || pr != nil {
+		t.Fatalf("got %+v, %v", pr, err)
+	}
+}
+
+func TestFindPRFound(t *testing.T) {
+	client := newTestClient(
+		mock.WithRequestMatch(mock.GetReposPullsByOwnerByRepo, []*github.PullRequest{{Number: github.Ptr(4)}}),
+		mock.WithRequestMatch(mock.GetReposPullsByOwnerByRepoByPullNumber, github.PullRequest{
+			Number: github.Ptr(4), State: github.Ptr("closed"), Merged: github.Ptr(true),
+			Head: &github.PullRequestBranch{Ref: github.Ptr("drover/abc/master")},
+		}),
+	)
+
+	pr, err := client.FindPR(context.Background(), "org/repo-b", "drover/abc/master")
+
+	if err != nil || pr == nil || pr.Number != 4 || !pr.Merged || pr.Repo != "org/repo-b" {
+		t.Fatalf("got %+v, %v", pr, err)
+	}
+}
+
+func TestCreatePRAddsLabels(t *testing.T) {
+	client := newTestClient(
+		mock.WithRequestMatch(mock.PostReposPullsByOwnerByRepo, github.PullRequest{
+			Number: github.Ptr(9), HTMLURL: github.Ptr("https://github.com/org/repo-b/pull/9"),
+		}),
+		mock.WithRequestMatch(mock.PostReposIssuesLabelsByOwnerByRepoByIssueNumber, []*github.Label{{Name: github.Ptr("drover")}}),
+	)
+
+	pr, err := client.CreatePR(context.Background(), NewPR{
+		Repo: "org/repo-b", Title: "t", Body: "b", Head: "drover/abc/master", Base: "master", Labels: []string{"drover"},
+	})
+
+	if err != nil || pr.Number != 9 || pr.URL == "" || pr.State != "open" || !reflect.DeepEqual(pr.Labels, []string{"drover"}) {
+		t.Fatalf("got %+v, %v", pr, err)
+	}
+}
+
+func TestUpdatePRBodyAndAddLabels(t *testing.T) {
+	client := newTestClient(
+		mock.WithRequestMatch(mock.PatchReposPullsByOwnerByRepoByPullNumber, github.PullRequest{}),
+		mock.WithRequestMatch(mock.PostReposIssuesLabelsByOwnerByRepoByIssueNumber, []*github.Label{}),
+	)
+
+	if err := client.UpdatePRBody(context.Background(), "org/repo-b", 9, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.AddLabels(context.Background(), "org/repo-b", 9, []string{"drover:needs-human"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListChecks(t *testing.T) {
+	client := newTestClient(mock.WithRequestMatch(mock.GetReposCommitsCheckRunsByOwnerByRepoByRef, github.ListCheckRunsResults{
+		CheckRuns: []*github.CheckRun{
+			{Name: github.Ptr("integration"), Status: github.Ptr("completed"), Conclusion: github.Ptr("failure")},
+			{Name: github.Ptr("image-build"), Status: github.Ptr("in_progress")},
+		},
+	}))
+
+	checks, err := client.ListChecks(context.Background(), "org/repo-b", "abc123")
+
+	want := []Check{{Name: "integration", Status: "completed", Conclusion: "failure"}, {Name: "image-build", Status: "in_progress"}}
+	if err != nil || !reflect.DeepEqual(checks, want) {
+		t.Fatalf("got %+v, %v", checks, err)
 	}
 }

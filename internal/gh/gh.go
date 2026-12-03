@@ -44,14 +44,32 @@ type PR struct {
 	// Conflicted is set when an open PR no longer merges cleanly into its
 	// base. Fixing conflicts is repair work and uses a heal attempt.
 	Conflicted bool
-	// HumanEdited is set when someone other than the PR author pushed a
-	// commit to the head branch. Drover then leaves the PR alone.
+	// HumanEdited is set when a commit on the head branch has a different
+	// author than the PR's first commit (which is Drover's). Drover then leaves the PR alone.
 	HumanEdited bool
 }
 
+// NewPR is a pull request to open. Labels are added right after creation.
+type NewPR struct {
+	Repo   string // "org/repo"
+	Title  string
+	Body   string // carries the Drover marker
+	Head   string // head branch name, already pushed
+	Base   string // base branch name
+	Labels []string
+}
+
+// Check is one check run on a commit: a stage of the repository's own CI.
+// Status is "queued", "in_progress" or "completed"; Conclusion is set once
+// completed ("success", "failure", "cancelled", "timed_out", ...).
+type Check struct {
+	Name       string
+	Status     string
+	Conclusion string
+}
+
 // Client is the minimal GitHub surface Drover needs. Add methods only when a
-// caller needs them; write operations (open PR, label, tracking issue) arrive
-// with the hop and tracking milestones.
+// caller needs them; tracking issues arrive with the tracking milestone.
 type Client interface {
 	// ListRepos returns the repositories carrying the given topic that this
 	// credential can see.
@@ -65,4 +83,20 @@ type Client interface {
 	// SearchPRs returns PRs (open, closed or merged) carrying the label, across
 	// every repository this credential can see.
 	SearchPRs(ctx context.Context, label string) ([]PR, error)
+
+	// FindPR returns the PR (open, closed or merged) whose head is the branch,
+	// or nil when there is none. Unlike SearchPRs it reads the pull request
+	// list directly, so it does not lag behind a PR opened seconds ago; it is
+	// the duplicate-PR guard before CreatePR.
+	FindPR(ctx context.Context, repo, head string) (*PR, error)
+	// CreatePR opens a PR from an already pushed branch and adds its labels.
+	// Labels that do not exist yet are created by GitHub.
+	CreatePR(ctx context.Context, request NewPR) (PR, error)
+	// UpdatePRBody replaces the description of a PR, which holds the marker.
+	UpdatePRBody(ctx context.Context, repo string, number int, body string) error
+	// AddLabels adds labels to a PR.
+	AddLabels(ctx context.Context, repo string, number int, labels []string) error
+	// ListChecks returns the check runs of a commit (a sha or branch), which
+	// is how a failing check on a Drover PR is detected.
+	ListChecks(ctx context.Context, repo, ref string) ([]Check, error)
 }
