@@ -34,6 +34,9 @@ type Options struct {
 	// EventLimit caps merged PRs inspected per repository and branch.
 	// Default 30.
 	EventLimit int
+	// SkipEvents leaves out the scan for merge events, for a dispatched
+	// release that names its own origin (see ReleaseRequest).
+	SkipEvents bool
 }
 
 func (options Options) withDefaults() Options {
@@ -64,7 +67,7 @@ func Discover(ctx context.Context, client gh.Client, options Options) (*Observed
 	}
 
 	for _, name := range observed.RepoNames() {
-		if state := observed.Repos[name]; state.Release != nil {
+		if state := observed.Repos[name]; state.Release != nil && !options.SkipEvents {
 			events, notes, err := findEvents(ctx, client, state, options.EventLimit)
 			if err != nil {
 				return nil, err
@@ -73,6 +76,10 @@ func Discover(ctx context.Context, client gh.Client, options Options) (*Observed
 			observed.Notes = append(observed.Notes, notes...)
 		}
 	}
+	if err := readCancelled(ctx, client, observed); err != nil {
+		return nil, err
+	}
+	observed.Events = slices.DeleteFunc(observed.Events, func(event Event) bool { return observed.Cancelled[event.ChainID] })
 	slices.SortFunc(observed.Events, func(first, second Event) int {
 		return cmp.Or(first.MergedAt.Compare(second.MergedAt),
 			cmp.Compare(first.Repo+first.Component, second.Repo+second.Component))

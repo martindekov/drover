@@ -1,0 +1,27 @@
+# repo-b adopts repo-a's component with `sequence: [master, release]`: the
+# release branch gets its PR only after the master PR of the same chain merged,
+# like a hop between repositories.
+# Expect: start-hop for master, blocked for release (waiting for master).
+files:
+  - repo: org/repo-b
+    path: .github/drover/release.md
+    content: |
+      ---
+      drover: v1
+      components:
+        - name: component-a
+          paths: [charts/component-a/**]
+          trigger: merge
+          branches: [release]
+          targets:
+            - repo: org/repo-c
+              branches: [master]
+          adopts:
+            - upstream: org/repo-a
+              component: component-a
+              sequence: [master, release]
+      ---
+      # Release plan: repo-b (sequential branches)
+merged:
+  - {repo: org/repo-a, branch: master, number: 31, sha: d1d1d1d1, title: "A change",
+     merged-at: 2026-12-02T00:00:00Z, files: [charts/component-a/values.yaml]}

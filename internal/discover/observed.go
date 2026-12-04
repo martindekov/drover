@@ -15,6 +15,9 @@ type Observed struct {
 	Repos map[string]*RepoState
 	// Events are release events, oldest first by merge time.
 	Events []Event
+	// Cancelled holds the chain IDs a human cancelled. Their events are left out
+	// of Events: a cancelled chain is not shown and never starts or continues.
+	Cancelled map[string]bool
 	// PRs are every labelled Drover PR, with its marker decoded.
 	PRs []DroverPR
 	// Notes are things discovery skipped or could not do, for humans.

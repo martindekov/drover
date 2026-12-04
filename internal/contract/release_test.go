@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -285,4 +286,25 @@ func TestConsent(t *testing.T) {
 			t.Fatalf("edge = %+v", e)
 		}
 	})
+}
+
+func TestAdoptSequenceIsParsedValidatedAndCarriedOnTheEdge(t *testing.T) {
+	const head = "---\ndrover: v1\ncomponents:\n  - name: c\n    adopts:\n      - upstream: org/repo-a\n        component: component-a\n"
+	release, err := ParseRelease(strings.NewReader(head + "        sequence: [master, release]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := ParseRelease(strings.NewReader("---\ndrover: v1\ncomponents:\n  - name: component-a\n    paths: [x/**]\n    trigger: merge\n    branches: [master]\n    targets:\n      - repo: org/repo-b\n        branches: [master, release]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := Consent("org/repo-a", source, "component-a", "org/repo-b", release)
+	if !edge.Allowed || !reflect.DeepEqual(edge.Sequence, []string{"master", "release"}) {
+		t.Errorf("edge = %+v", edge)
+	}
+	for name, sequence := range map[string]string{"empty entry": "[master, '']", "duplicate": "[master, master]"} {
+		if _, err := ParseRelease(strings.NewReader(head + "        sequence: " + sequence + "\n---\n")); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
 }

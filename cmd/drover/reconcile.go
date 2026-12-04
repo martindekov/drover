@@ -26,8 +26,7 @@ func newReconcileCmd(opts *globalOpts) *cobra.Command {
 	var (
 		interval    time.Duration
 		maxAttempts int
-		runnerName  string
-		identity    string
+		runnerOpts  runnerOptions
 	)
 	cmd := &cobra.Command{
 		Use:   "reconcile",
@@ -55,7 +54,7 @@ starts, so old history is not replayed.`,
 			if err != nil {
 				return &exitError{code: exitFailure, msg: "drover reconcile: " + err.Error()}
 			}
-			executor, err := newExecutor(client, opts, runnerName, identity)
+			executor, err := newExecutor(client, opts, runnerOpts)
 			if err != nil {
 				return &exitError{code: exitUsage, msg: "drover reconcile: " + err.Error()}
 			}
@@ -77,25 +76,51 @@ starts, so old history is not replayed.`,
 	}
 	cmd.Flags().DurationVar(&interval, "interval", 0, "repeat every interval until interrupted (0 = run once)")
 	cmd.Flags().IntVar(&maxAttempts, "max-attempts", reconcile.DefaultMaxAttempts, "repair attempts (conflicts, failed gates) before escalating to a human")
-	cmd.Flags().StringVar(&runnerName, "runner", "scripted", "who edits the target: scripted (the DESIGN.md Section 16 edit, no model)")
-	cmd.Flags().StringVar(&identity, "identity", hop.DefaultIdentity, `author and sign-off of Drover commits, "Name <email>"; avoid <name>@users.noreply.github.com, which GitHub links to that user`)
+	runnerOpts.addFlags(cmd)
 	return cmd
+}
+
+// runnerOptions are the flags that decide who edits the target and how Drover
+// commits; "drover reconcile" and "drover release" share them.
+type runnerOptions struct {
+	name, identity, model string
+	budget                float64
+	noSandbox             bool
+}
+
+func (runnerOpts *runnerOptions) addFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&runnerOpts.name, "runner", "scripted", "who edits the target: scripted (the DESIGN.md Section 16 edit, no model) or claude (Claude Code, headless)")
+	cmd.Flags().StringVar(&runnerOpts.model, "model", "sonnet", "model for --runner claude")
+	cmd.Flags().Float64Var(&runnerOpts.budget, "budget", 2, "most dollars one agent run may spend with --runner claude")
+	cmd.Flags().BoolVar(&runnerOpts.noSandbox, "no-sandbox", false, "run the claude runner with your full file access instead of inside bubblewrap")
+	cmd.Flags().StringVar(&runnerOpts.identity, "identity", hop.DefaultIdentity, `author and sign-off of Drover commits, "Name <email>"; avoid <name>@users.noreply.github.com, which GitHub links to that user`)
+}
+
+func (runnerOpts runnerOptions) runner() (agent.Runner, error) {
+	switch runnerOpts.name {
+	case "scripted":
+		return agent.ScriptedRunner{}, nil
+	case "claude":
+		return agent.SubprocessRunner{Model: runnerOpts.model, MaxBudgetUSD: runnerOpts.budget, NoSandbox: runnerOpts.noSandbox}, nil
+	}
+	return nil, fmt.Errorf("unknown --runner %q (scripted or claude)", runnerOpts.name)
 }
 
 // newExecutor wires the hop executor. With --fixture it returns nil: there is
 // nothing to clone, so only the plan is printed.
-func newExecutor(client gh.Client, opts *globalOpts, runnerName, identity string) (*hop.Executor, error) {
+func newExecutor(client gh.Client, opts *globalOpts, runnerOpts runnerOptions) (*hop.Executor, error) {
+	runner, err := runnerOpts.runner()
+	if err != nil {
+		return nil, err
+	}
 	if opts.fixture != "" {
 		return nil, nil
-	}
-	if runnerName != "scripted" {
-		return nil, fmt.Errorf("unknown --runner %q (only \"scripted\" exists so far)", runnerName)
 	}
 	token, err := gh.Token()
 	if err != nil {
 		return nil, err
 	}
-	return &hop.Executor{Client: client, Runner: agent.ScriptedRunner{}, Token: token, Identity: identity, DryRun: opts.dryRun}, nil
+	return &hop.Executor{Client: client, Runner: runner, Token: token, Identity: runnerOpts.identity, DryRun: opts.dryRun}, nil
 }
 
 // runPass discovers, decides and executes once. A failing action is reported
@@ -105,7 +130,13 @@ func runPass(ctx context.Context, client gh.Client, executor *hop.Executor, conf
 	if err != nil {
 		return err
 	}
-	actions := reconcile.Reconcile(observed, config)
+	return execute(ctx, executor, reconcile.Reconcile(observed, config), out)
+}
+
+// execute prints the plan and runs each action. A failing action is reported
+// and the rest still run; the result is an error so the exit code shows it.
+// A nil executor (--fixture) prints the plan only.
+func execute(ctx context.Context, executor *hop.Executor, actions []reconcile.Action, out io.Writer) error {
 	if executor == nil {
 		fmt.Fprintf(out, "Plan (%d actions; not executed with --fixture)\n", len(actions))
 		for _, action := range actions {

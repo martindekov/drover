@@ -103,6 +103,24 @@ func (client *GitHub) GetFile(ctx context.Context, repo, ref, path string) ([]by
 	return []byte(content), nil
 }
 
+func (client *GitHub) GetCommit(ctx context.Context, repo, ref string) (Commit, error) {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return Commit{}, err
+	}
+	commit, _, err := client.api.Repositories.GetCommit(ctx, owner, name, ref, nil)
+
+	var apiError *github.ErrorResponse
+	if errors.As(err, &apiError) && (apiError.Response.StatusCode == http.StatusNotFound || apiError.Response.StatusCode == http.StatusUnprocessableEntity) {
+		return Commit{}, fmt.Errorf("%s@%s: %w", repo, ref, fs.ErrNotExist)
+	}
+	if err != nil {
+		return Commit{}, fmt.Errorf("get commit %s@%s: %w", repo, ref, err)
+	}
+	title, _, _ := strings.Cut(commit.GetCommit().GetMessage(), "\n")
+	return Commit{SHA: commit.GetSHA(), Title: title, Date: commit.GetCommit().GetCommitter().GetDate().Time}, nil
+}
+
 func (client *GitHub) ListMergedPRs(ctx context.Context, repo, branch string, limit int) ([]MergedPR, error) {
 	owner, name, err := splitRepo(repo)
 	if err != nil {

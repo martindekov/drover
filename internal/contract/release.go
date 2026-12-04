@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -56,6 +57,11 @@ type Adopt struct {
 	Component string `yaml:"component"`
 	// Mode is ModeBlock (default when empty) or ModeParallel.
 	Mode string `yaml:"mode"`
+	// Sequence orders the branches of this repository that receive the change:
+	// a branch waits until the PRs of the branches listed before it, from the
+	// same chain, are merged (like a hop between repositories). Branches not
+	// listed are not ordered. Empty means all branches get their PRs at once.
+	Sequence []string `yaml:"sequence"`
 }
 
 // ParseRelease parses and validates a release.md.
@@ -147,6 +153,9 @@ func (r *Release) Validate() error {
 			if a.Mode != "" && a.Mode != ModeBlock && a.Mode != ModeParallel {
 				return fmt.Errorf("%s: adopts %q has invalid mode %q (want block or parallel)", where, a.Upstream, a.Mode)
 			}
+			if err := nonEmptyEntries(where+": adopts "+a.Upstream+" sequence", a.Sequence); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -198,6 +207,8 @@ type Edge struct {
 	// Mode is how the target wants PRs from this source ordered: ModeBlock or
 	// ModeParallel. Never empty on an allowed edge.
 	Mode string
+	// Sequence is the target's branch order for this edge (see Adopt.Sequence).
+	Sequence []string
 	// Reason explains a denial, for the broken-edge report.
 	Reason string
 }
@@ -241,9 +252,26 @@ func Consent(srcRepo string, src *Release, srcComponent, dstRepo string, dst *Re
 					Branches:        append([]string(nil), target.Branches...),
 					TargetComponent: c.Name,
 					Mode:            mode,
+					Sequence:        append([]string(nil), a.Sequence...),
 				}
 			}
 		}
 	}
 	return deny("%s does not adopt %s component %q", dstRepo, srcRepo, srcComponent)
+}
+
+// nonEmptyEntries rejects blank and repeated entries of a list that may itself
+// be empty.
+func nonEmptyEntries(what string, values []string) error {
+	seen := map[string]bool{}
+	for _, value := range values {
+		switch {
+		case strings.TrimSpace(value) == "":
+			return fmt.Errorf("%s has an empty entry", what)
+		case seen[value]:
+			return fmt.Errorf("%s lists %q twice", what, value)
+		}
+		seen[value] = true
+	}
+	return nil
 }

@@ -437,3 +437,83 @@ func TestDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestDescendantsFollowMergedDroverPRs(t *testing.T) {
+	client := world(t)
+	mergeA(client, 12, "aaa", t0)
+	mergeA(client, 13, "zzz", t0.Add(2*time.Hour)) // an unrelated later change in repo-a
+	mergedPR := droverPR(9, "aaa", "org/repo-b@release", 1)
+	mergedPR.Merged, mergedPR.State = true, "closed"
+	client.PRs = []gh.PR{droverPR(8, "aaa", "org/repo-b@master", 1), mergedPR}
+	client.Merged["org/repo-b@release"] = []gh.MergedPR{
+		{Number: 9, MergeSHA: "bbb", MergedAt: t0.Add(time.Hour), Files: []string{"charts/component-a/Chart.yaml"}},
+	}
+	observed, err := discover.Discover(context.Background(), client, discover.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	descendants := Descendants(observed, chainA("aaa"))
+
+	if len(descendants) != 1 || descendants[0].Repo != "org/repo-b" || descendants[0].SHA != "bbb" {
+		t.Fatalf("descendants = %+v, want only repo-b's merge of PR #9", descendants)
+	}
+	if got := Descendants(observed, chainA("zzz")); len(got) != 0 {
+		t.Errorf("an unrelated change has descendants: %+v", got)
+	}
+}
+
+// sequenceB makes repo-b adopt component-a with a branch order.
+func sequenceB(client *fake.Client) {
+	client.Files[fake.FileKey("org/repo-b", "master", ".github/drover/release.md")] = []byte(`---
+drover: v1
+components:
+  - name: component-a
+    paths: [charts/component-a/**]
+    trigger: merge
+    branches: [release]
+    targets:
+      - repo: org/repo-c
+        branches: [master]
+    adopts:
+      - upstream: org/repo-a
+        component: component-a
+        sequence: [master, release]
+---
+`)
+}
+
+func TestSequenceHoldsLaterBranchUntilEarlierIsMerged(t *testing.T) {
+	client := world(t)
+	sequenceB(client)
+	mergeA(client, 12, "aaa", t0)
+
+	// Nothing started: only the first branch of the sequence may.
+	actions := reconcileFake(t, client, Config{})
+	wantSummaries(t, actions, "start-hop org/repo-b@master", "blocked org/repo-b@release")
+	if !strings.Contains(actions[1].Reason, "waiting for org/repo-b@master") {
+		t.Errorf("reason = %q", actions[1].Reason)
+	}
+
+	// The first PR is open, not merged: the second still waits.
+	client.PRs = []gh.PR{droverPR(7, "aaa", "org/repo-b@master", 1)}
+	wantSummaries(t, reconcileFake(t, client, Config{}), "noop org/repo-b@master", "blocked org/repo-b@release")
+
+	// Closed by a human is not merged either: the second keeps waiting.
+	closed := droverPR(7, "aaa", "org/repo-b@master", 1)
+	closed.State = "closed"
+	client.PRs = []gh.PR{closed}
+	wantSummaries(t, reconcileFake(t, client, Config{}), "noop org/repo-b@master", "blocked org/repo-b@release")
+
+	// Merged: the second branch starts.
+	merged := droverPR(7, "aaa", "org/repo-b@master", 1)
+	merged.Merged, merged.State = true, "closed"
+	client.PRs = []gh.PR{merged}
+	wantSummaries(t, reconcileFake(t, client, Config{}), "noop org/repo-b@master", "start-hop org/repo-b@release")
+}
+
+func TestWithoutSequenceBothBranchesStartTogether(t *testing.T) {
+	client := world(t)
+	mergeA(client, 12, "aaa", t0)
+	wantSummaries(t, reconcileFake(t, client, Config{}), "start-hop org/repo-b@master", "start-hop org/repo-b@release")
+}

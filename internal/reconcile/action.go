@@ -46,6 +46,9 @@ type Action struct {
 	Includes []string
 	// Reason says why, for humans and tests.
 	Reason string
+	// Settled marks a Noop whose PR is merged or closed: nothing will ever
+	// happen to this hop again, so output may fold it away.
+	Settled bool
 }
 
 // with returns a copy of the action with its kind and reason set.

@@ -40,6 +40,7 @@ type adoption struct {
 	// from.
 	targetDir, upstreamDir, baseSHA string
 	instructions                    string
+	upstreamDiff                    string   // source change since the previous release, may be empty
 	environment                     []string // the DROVER_* context
 }
 
@@ -103,6 +104,12 @@ func (run *adoption) prepare(ctx context.Context, workspace string) error {
 		return err
 	}
 	var err error
+	if event.Base != "" {
+		if run.upstreamDiff, err = run.git.run(ctx, run.upstreamDir, "diff", "--no-color", event.Base, event.SHA); err != nil {
+			return fmt.Errorf("diff %s..%s of %s: %w", event.Base, event.SHA, event.Repo, err)
+		}
+		run.upstreamDiff = capDiff(run.upstreamDiff)
+	}
 	if run.baseSHA, err = run.git.run(ctx, run.targetDir, "rev-parse", "HEAD"); err != nil {
 		return err
 	}
@@ -179,7 +186,7 @@ func (run *adoption) task(feedback string) agent.Task {
 	return agent.Task{
 		Kind: kind, WorkDir: run.targetDir, UpstreamPath: run.upstreamDir,
 		Component: run.action.Event.Component, TargetBranch: run.action.Branch,
-		Instructions: run.instructions, Feedback: feedback,
+		Instructions: run.instructions, UpstreamDiff: run.upstreamDiff, Feedback: feedback,
 	}
 }
 
@@ -266,4 +273,14 @@ func tail(output string) string {
 		return "..." + output[len(output)-limit:]
 	}
 	return output
+}
+
+// capDiff keeps a very large upstream diff from flooding the runner's prompt;
+// the checkout at the origin sha stays the ground truth.
+func capDiff(diff string) string {
+	const limit = 60_000
+	if len(diff) > limit {
+		return diff[:limit] + "\n... (diff truncated; read the upstream checkout for the rest)"
+	}
+	return diff
 }

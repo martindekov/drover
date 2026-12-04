@@ -23,6 +23,9 @@ type Event struct {
 	MergedAt  time.Time
 	// ChainID is marker.ChainID(Repo, Component, SHA).
 	ChainID string
+	// Base is the origin the change is measured from, set for a dispatched
+	// release (the range Base..SHA is what changed). Empty for a merge event.
+	Base string
 }
 
 // findEvents lists release events for every releasing component of a repo.

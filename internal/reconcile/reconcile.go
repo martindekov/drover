@@ -56,11 +56,12 @@ func Reconcile(observed *discover.Observed, config Config) []Action {
 	var actions []Action
 	for _, event := range observed.Events {
 		ancestors, includes := lineageOf(observed, event)
-		for _, hop := range observed.Hops(event) {
+		hops := observed.Hops(event)
+		for _, hop := range hops {
 			if hop.PR == nil && hop.Edge.Allowed && !pass.startable[event.ChainID] {
 				continue // before the cursor: history, not new work
 			}
-			actions = append(actions, pass.decideHop(event, hop, ancestors, includes))
+			actions = append(actions, pass.decideHop(event, hop, hops, ancestors, includes))
 		}
 	}
 
@@ -74,7 +75,7 @@ func Reconcile(observed *discover.Observed, config Config) []Action {
 	return actions
 }
 
-func (pass *passState) decideHop(event discover.Event, hop discover.Hop, ancestors lineage, includes []string) Action {
+func (pass *passState) decideHop(event discover.Event, hop discover.Hop, siblings []discover.Hop, ancestors lineage, includes []string) Action {
 	action := Action{Chain: event.ChainID, Event: &event, Repo: hop.Repo, Branch: hop.Branch}
 
 	switch {
@@ -86,6 +87,9 @@ func (pass *passState) decideHop(event discover.Event, hop discover.Hop, ancesto
 		return action.with(Noop, "cycle: "+hop.Repo+"@"+hop.Branch+" is in the chain's ancestry")
 	}
 
+	if waitingFor := unmergedEarlierBranch(hop, siblings); waitingFor != "" {
+		return action.with(MarkBlocked, "waiting for "+hop.Repo+"@"+waitingFor+" to merge first (sequence)")
+	}
 	if blockingChain, blocked := pass.blockedBy(event, hop); blocked {
 		return action.with(MarkBlocked, "queued behind chain "+blockingChain)
 	}
@@ -99,8 +103,10 @@ func (pass *passState) decideExisting(action Action, hop discover.Hop) Action {
 	action.PR = hop.PR.Number
 	switch {
 	case hop.PR.Merged:
+		action.Settled = true
 		return action.with(Noop, fmt.Sprintf("merged #%d", hop.PR.Number))
 	case hop.PR.State != "open":
+		action.Settled = true
 		return action.with(Noop, "closed without merge; a human closed it, not reopening")
 	case hop.PR.HumanEdited:
 		return action.with(Noop, "a human pushed to the branch; hands off")
@@ -154,4 +160,24 @@ func (pass *passState) blockedBy(event discover.Event, hop discover.Hop) (chain 
 // queueKey identifies one queue: a source component feeding one target branch.
 func queueKey(event discover.Event, hop discover.Hop) string {
 	return hop.Repo + "@" + hop.Branch + "#" + event.Repo + "#" + event.Component
+}
+
+// unmergedEarlierBranch applies the target's branch sequence (DESIGN.md Section
+// 4.1): it returns the first branch listed before this hop's branch whose PR
+// from the same chain is not merged yet (missing, open, or closed by a human),
+// or "" when the hop may start. Branches the edge does not target, and
+// branches missing from the sequence, impose no order.
+func unmergedEarlierBranch(hop discover.Hop, siblings []discover.Hop) string {
+	position := slices.Index(hop.Edge.Sequence, hop.Branch)
+	if position < 0 {
+		return ""
+	}
+	for _, earlier := range hop.Edge.Sequence[:position] {
+		for _, sibling := range siblings {
+			if sibling.Repo == hop.Repo && sibling.Branch == earlier && (sibling.PR == nil || !sibling.PR.Merged) {
+				return earlier
+			}
+		}
+	}
+	return ""
 }

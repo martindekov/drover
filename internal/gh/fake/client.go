@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/martindekov/drover/internal/gh"
 )
@@ -27,20 +28,29 @@ type Client struct {
 	// Merged maps "repo@branch" to merged PRs, newest first.
 	Merged map[string][]gh.MergedPR
 	PRs    []gh.PR
+	// Commits maps a repo name to the commits GetCommit can resolve, besides
+	// the merge commits of Merged.
+	Commits map[string][]gh.Commit
 	// Checks maps "repo@ref" to the check runs of that commit or branch.
 	Checks map[string][]gh.Check
 	// Created and Updated record the write calls, in order (see write.go).
 	Created []gh.NewPR
 	Updated []string // "repo#number" of each UpdatePRBody call
+	// Closed and Deleted record ClosePR ("repo#number: comment") and
+	// DeleteBranch ("repo:branch") calls; Tags maps a repo to its tags.
+	Closed, Deleted []string
+	Tags            map[string][]string
 }
 
 // NewClient returns an empty Client.
 func NewClient() *Client {
 	return &Client{
-		Topics: map[string][]string{},
-		Files:  map[string][]byte{},
-		Merged: map[string][]gh.MergedPR{},
-		Checks: map[string][]gh.Check{},
+		Topics:  map[string][]string{},
+		Files:   map[string][]byte{},
+		Merged:  map[string][]gh.MergedPR{},
+		Checks:  map[string][]gh.Check{},
+		Commits: map[string][]gh.Commit{},
+		Tags:    map[string][]string{},
 	}
 }
 
@@ -87,6 +97,25 @@ func (fake *Client) GetFile(_ context.Context, repo, ref, path string) ([]byte, 
 		return nil, fmt.Errorf("%s@%s:%s: %w", repo, ref, path, fs.ErrNotExist)
 	}
 	return content, nil
+}
+
+// GetCommit resolves a full sha or a unique prefix of one, among Commits and
+// the merge commits of Merged.
+func (fake *Client) GetCommit(_ context.Context, repo, ref string) (gh.Commit, error) {
+	candidates := slices.Clone(fake.Commits[repo])
+	for key, prs := range fake.Merged {
+		if strings.HasPrefix(key, repo+"@") {
+			for _, pr := range prs {
+				candidates = append(candidates, gh.Commit{SHA: pr.MergeSHA, Title: pr.Title, Date: pr.MergedAt})
+			}
+		}
+	}
+	for _, commit := range candidates {
+		if ref != "" && strings.HasPrefix(commit.SHA, ref) {
+			return commit, nil
+		}
+	}
+	return gh.Commit{}, fmt.Errorf("%s@%s: %w", repo, ref, fs.ErrNotExist)
 }
 
 func (fake *Client) ListMergedPRs(_ context.Context, repo, branch string, limit int) ([]gh.MergedPR, error) {

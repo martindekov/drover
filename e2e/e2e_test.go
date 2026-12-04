@@ -112,7 +112,7 @@ func TestCheckPrintsChainEdges(t *testing.T) {
 // (repo-a -> repo-b and, after repo-b releases, repo-b -> repo-c) and one
 // labelled PR whose marker is missing.
 func TestStatusShowsRecursiveChains(t *testing.T) {
-	stdout, stderr, code := drover(t, "status", "--fixture", ".")
+	stdout, stderr, code := drover(t, "status", "--fixture", ".", "--show", "merged")
 	if code != 0 {
 		t.Fatalf("exit %d\nstderr: %s", code, stderr)
 	}
@@ -151,6 +151,12 @@ func TestReconcileScenarios(t *testing.T) {
 			[]string{"start-hop"}},
 		{"parallel.yaml",
 			[]string{"PR open and healthy", "start-hop", "(4 actions"},
+			[]string{"blocked"}},
+		{"sequence.yaml",
+			[]string{"start-hop", "org/repo-b@master attempt=1", "blocked", "waiting for org/repo-b@master to merge first"},
+			[]string{"org/repo-b@release attempt=1"}},
+		{"sequence-after-master-merged.yaml",
+			[]string{"merged #7", "start-hop", "org/repo-b@release attempt=1"},
 			[]string{"blocked"}},
 		{"behind-base.yaml",
 			[]string{"org/repo-b@master #7 attempt=1", "org/repo-b@release #8 attempt=3", "no attempt used"},
