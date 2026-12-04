@@ -26,6 +26,14 @@ type MergedPR struct {
 	Files    []string
 }
 
+// Commit is a commit as the release trigger needs it: the full sha a ref
+// resolves to, and its subject line.
+type Commit struct {
+	SHA   string
+	Title string
+	Date  time.Time
+}
+
 // PR is a pull request found by label, usually a Drover PR. State is "open"
 // or "closed"; a closed PR with Merged set was merged.
 type PR struct {
@@ -77,6 +85,9 @@ type Client interface {
 	// GetFile returns the file content at a ref. A missing file is an error
 	// matching fs.ErrNotExist (test with errors.Is).
 	GetFile(ctx context.Context, repo, ref, path string) ([]byte, error)
+	// GetCommit resolves a ref (a short or full sha, a branch or a tag) to the
+	// commit it names. An unknown ref is an error matching fs.ErrNotExist.
+	GetCommit(ctx context.Context, repo, ref string) (Commit, error)
 	// ListMergedPRs returns recently merged PRs into branch, newest first,
 	// at most limit of them.
 	ListMergedPRs(ctx context.Context, repo, branch string, limit int) ([]MergedPR, error)
@@ -96,6 +107,16 @@ type Client interface {
 	UpdatePRBody(ctx context.Context, repo string, number int, body string) error
 	// AddLabels adds labels to a PR.
 	AddLabels(ctx context.Context, repo string, number int, labels []string) error
+	// ClosePR comments on a PR and closes it without merging.
+	ClosePR(ctx context.Context, repo string, number int, comment string) error
+	// DeleteBranch deletes a branch. A branch that is already gone is not an
+	// error, so a cancel can be repeated.
+	DeleteBranch(ctx context.Context, repo, branch string) error
+	// ListTags returns the names of the tags starting with prefix.
+	ListTags(ctx context.Context, repo, prefix string) ([]string, error)
+	// CreateTag creates a lightweight tag at a commit. An existing tag of that
+	// name is not an error, so a cancel can be repeated.
+	CreateTag(ctx context.Context, repo, name, sha string) error
 	// ListChecks returns the check runs of a commit (a sha or branch), which
 	// is how a failing check on a Drover PR is detected.
 	ListChecks(ctx context.Context, repo, ref string) ([]Check, error)

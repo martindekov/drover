@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/martindekov/drover/internal/gh"
 )
@@ -77,4 +78,36 @@ func (fake *Client) nextNumber(repo string) int {
 		}
 	}
 	return highest + 1
+}
+
+func (fake *Client) ClosePR(_ context.Context, repo string, number int, comment string) error {
+	pr, err := fake.pr(repo, number)
+	if err != nil {
+		return err
+	}
+	pr.State = "closed"
+	fake.Closed = append(fake.Closed, repo+"#"+fmt.Sprint(number)+": "+comment)
+	return nil
+}
+
+func (fake *Client) DeleteBranch(_ context.Context, repo, branch string) error {
+	fake.Deleted = append(fake.Deleted, repo+":"+branch)
+	return nil
+}
+
+func (fake *Client) ListTags(_ context.Context, repo, prefix string) ([]string, error) {
+	var tags []string
+	for _, tag := range fake.Tags[repo] {
+		if strings.HasPrefix(tag, prefix) {
+			tags = append(tags, tag)
+		}
+	}
+	return tags, nil
+}
+
+func (fake *Client) CreateTag(_ context.Context, repo, name, _ string) error {
+	if !slices.Contains(fake.Tags[repo], name) {
+		fake.Tags[repo] = append(fake.Tags[repo], name)
+	}
+	return nil
 }

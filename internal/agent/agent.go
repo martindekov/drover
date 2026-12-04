@@ -26,6 +26,10 @@ type Task struct {
 	// Component and TargetBranch are the DROVER_COMPONENT and
 	// DROVER_TARGET_BRANCH values, for runners that need them directly.
 	Component, TargetBranch string
+	// UpstreamDiff is what changed in the source between the previous release
+	// and this one (git diff base..sha), empty when there is no base. It says
+	// what changed; the checkout at UpstreamPath is the ground truth.
+	UpstreamDiff string
 	// Instructions is the runbook body, the source release.md body and the
 	// upstream notes.
 	Instructions string

@@ -16,13 +16,24 @@ func markerFor(action reconcile.Action) marker.Marker {
 	return marker.Marker{
 		Chain:     action.Chain,
 		Origin:    action.Event.Repo + "@" + action.Event.SHA,
-		Ref:       fmt.Sprintf("#%d", action.Event.PR),
+		Ref:       eventRef(action),
 		Hop:       action.Repo + "@" + action.Branch,
 		Includes:  action.Includes,
 		Attempt:   action.Attempt,
 		Component: action.Event.Component,
 	}
 }
+
+// eventRef names the origin for humans: the merged PR, or the short sha of a
+// dispatched release.
+func eventRef(action reconcile.Action) string {
+	if action.Event.PR == 0 {
+		return shortSHA(action.Event.SHA)
+	}
+	return fmt.Sprintf("#%d", action.Event.PR)
+}
+
+func shortSHA(sha string) string { return sha[:min(len(sha), 7)] }
 
 func commitTitle(action reconcile.Action) string {
 	return fmt.Sprintf("Update %s from %s", action.Event.Component, action.Event.Repo)
@@ -32,9 +43,12 @@ func commitTitle(action reconcile.Action) string {
 // without one.
 func prBody(action reconcile.Action, summary string) string {
 	var body strings.Builder
-	fmt.Fprintf(&body, "Drover propagates %s from %s (%s, merged as %s) into %s@%s.\n\n",
-		action.Event.Component, action.Event.Repo, fmt.Sprintf("#%d", action.Event.PR),
-		action.Event.SHA[:min(len(action.Event.SHA), 7)], action.Repo, action.Branch)
+	fmt.Fprintf(&body, "Drover propagates %s from %s (%s, commit %s) into %s@%s.\n\n",
+		action.Event.Component, action.Event.Repo, eventRef(action),
+		shortSHA(action.Event.SHA), action.Repo, action.Branch)
+	if action.Event.Base != "" {
+		fmt.Fprintf(&body, "Changes since %s.\n\n", shortSHA(action.Event.Base))
+	}
 	if summary != "" {
 		fmt.Fprintf(&body, "%s\n\n", summary)
 	}

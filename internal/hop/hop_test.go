@@ -392,3 +392,34 @@ func TestParseIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchedReleaseGivesTheRunnerTheRangeDiff(t *testing.T) {
+	var diff string
+	runner := runnerFunc(func(task agent.Task) (agent.Result, error) {
+		diff = task.UpstreamDiff
+		return agent.ScriptedRunner{}.Run(context.Background(), task)
+	})
+	fixture := newFixture(t, runbookB(defaultGates, publishedPrecondtion), runner)
+	// A second commit in repo-a is the release; the first is the previous one.
+	workDir := filepath.Join(fixture.root, "work")
+	gitIn(t, fixture.root, "clone", "--quiet", filepath.Join(fixture.root, "org/repo-a.git"), workDir)
+	writeFiles(t, workDir, map[string]string{"charts/component-a/values.yaml": "replicas: 5\n"})
+	gitIn(t, workDir, "commit", "--quiet", "-am", "Scale up")
+	gitIn(t, workDir, "push", "--quiet", "origin", "HEAD:master")
+	release := gitIn(t, workDir, "rev-parse", "HEAD")
+
+	action := fixture.startHop("master")
+	action.Event = &discover.Event{Repo: "org/repo-a", Component: "component-a", Branch: "master", SHA: release, Base: fixture.sha}
+
+	outcome := mustExecute(t, fixture, action)
+
+	if outcome.Status != Opened {
+		t.Fatalf("got %+v", outcome)
+	}
+	if !strings.Contains(diff, "-replicas: 2") || !strings.Contains(diff, "+replicas: 5") {
+		t.Errorf("runner did not get the range diff:\n%s", diff)
+	}
+	if body := fixture.client.Created[0].Body; !strings.Contains(body, "Changes since") || strings.Contains(body, "#0") {
+		t.Errorf("PR body = %s", body)
+	}
+}

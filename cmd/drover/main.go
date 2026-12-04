@@ -62,6 +62,8 @@ func newRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newReconcileCmd(&opts),
+		newReleaseCmd(&opts),
+		newCancelCmd(&opts),
 		newStatusCmd(&opts),
 		newContractCmd(),
 	)
