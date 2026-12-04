@@ -82,6 +82,7 @@ components:
       - upstream: org/repo-a
         component: component-a
         mode: block                  # block (default) | parallel (Section 4.1)
+        sequence: [master, release]  # optional: branch order (Section 4.1)
 ---
 # Release plan: repo-b
 
@@ -271,6 +272,20 @@ without a model):
   files conflict once an earlier one merges; the healing path repairs them
   (conflicts use an attempt, a PR that is merely behind does not, Section 6).
   Choose it when the bumps do not collide, or when conflicts are cheap to fix.
+
+**Branch order inside one target repository.** The same `adopts` entry can also
+say how the target's own branches relate. By default every branch of a target
+gets its PR at once (parallel, side by side). With `sequence: [master,
+release]` a branch waits until the PRs of the branches listed before it, from the
+same chain, are merged, like a hop between repositories: the `release` PR opens
+only after the `master` PR merged, on the next run of `drover release` or
+`drover reconcile` (the hop shows as `blocked`, "waiting for repo@master to
+merge first"). A PR that is open, or was closed by a human, does not count as
+merged, so the later branch keeps waiting; `drover cancel` ends the chain.
+Branches not listed are not ordered. The receiving repository chooses it
+because it knows whether a branch needs the other's change first. Both
+branches still adopt the same upstream origin: this orders the PRs, it does not
+make `release` take its content from `master`.
 
 Supersession and the emergency exceptions are designed here but built later
 (Section 15).
@@ -555,7 +570,7 @@ Shell out to `git`, `helm` and `kubeconform` rather than embedding them.
 
 Each milestone is independently testable and should land with tests.
 
-**Status: M0 done (CI green), M1 done, M2 done (PAT/gh token; verified against three synthetic private repos for enrolment, contracts and merged-PR events), M3 done (cursor, attempt rules and block/parallel included). Day 3: hop-validate and M4 (hop, scripted runner, `drover reconcile` executes) done, tested offline against local bare repositories and verified on the real synthetic repos (dry-run, PRs opened, second run healthy); regenerate, escalate and ListChecks are offline-only. Day 3 design decisions (dispatch trigger, M6b trace, cancel) are recorded but not built. Next is Day 4: the dispatch trigger `drover release`, M6b trace, then the agent runner (M5) and demo rehearsal; the order is in docs/day-3.md. See docs/day-1.md, docs/day-2.md and docs/day-3.md.** Update this line (for example "M0, M1
+**Status: M0 done (CI green), M1 done, M2 done (PAT/gh token; verified against three synthetic private repos for enrolment, contracts and merged-PR events), M3 done (cursor, attempt rules and block/parallel included). Day 3: hop-validate and M4 (hop, scripted runner, `drover reconcile` executes) done, tested offline against local bare repositories and verified on the real synthetic repos (dry-run, PRs opened, second run healthy); regenerate, escalate and ListChecks are offline-only. Day 4: built and verified on the real synthetic repos (repo-a to repo-d): the dispatch trigger `drover release <repo>@<ref>` (it follows its chain, so rerunning it after merging continues to the next repository), ordered branches (`adopts.sequence`), the subprocess agent runner (`--runner claude`, Bedrock, in bubblewrap), conflict detection and healing (`regenerate-hop attempt=2`), `drover cancel` for a chain without PRs, and hiding of finished work. Built and offline-tested only: `drover cancel` on open PRs (close and delete), the gate loop failing for real, renamed-key repair on GitHub. M5 (the runner and self-heal) is done; M5 triage (`ListChecks`), M6b trace and retry semantics are not built. Test plan and results: docs/test-plan.md. See docs/day-1.md to docs/day-4.md.** Update this line (for example "M0, M1
 done") in the same commit that completes a milestone.
 
 **Hack-week plan (demo-oriented, not Phase 1 completeness).** One milestone
@@ -620,6 +635,19 @@ init`, gh-aw spike, GitHub App auth.
 
 ## 12. Open questions
 
+* **Agent network egress.** The sandbox (Section 13, Day 4) hides the
+  filesystem but shares the network. Options: run the agent behind a local
+  proxy that allows only the model endpoint, or an nftables/egress rule per
+  process; and run Drover's own gates (`internal/validate`) in the same
+  sandbox.
+* **Forks.** Drover assumes it can push `drover/<chain>/<branch>` to the target
+  repository itself and open the PR from that branch. Where the target is
+  upstream and contributors work from forks (the Harvester way) that fails, and
+  more than the push has to change. Not built; the design is in Section 15
+  ("Fork mode"). It goes together with the contracts-outside-the-repository
+  item below, since an upstream that did not adopt Drover is the same situation.
+  How it works today in your own forks, why PRs exist at all, the options and
+  the effort estimate: docs/forks.md.
 * **Contracts outside the repository.** Wanted: use Drover on a project that
   has not adopted it, with the contract in a git-ignored place (for example
   `.bin/`) for local runs only. Changing the path constant is not enough:
@@ -631,18 +659,17 @@ init`, gh-aw spike, GitHub App auth.
   topic. Both sides of an edge are then authored locally, which keeps the
   consent rule intact for that run. This is for local execution only: the
   directory is never read by an instance run. Not built.
-* `drover release <repo>@<sha>` (non-emergency oneshot): treat a named origin
+* `drover release <repo>@<sha>` (non-emergency oneshot, BUILT on Day 4, see
+  Section 13): treat a named origin
   as an event and run that chain. Now the preferred trigger (Section 15).
-* **`drover cancel <chain>`** (found on Day 3, not designed or built): stop a
-  whole chain by closing its open PRs with a comment, deleting the Drover
-  branches and leaving the closed PRs as the record. Today a human closing a PR
-  cancels only that hop, and a closed PR is never reopened (Section 4). Closing
-  a chain's tracking issue is meant to halt it (Section 8, M6) but that issue
-  does not exist yet.
+* **`drover cancel <chain>`** is built (Day 4, Section 13). Open question left:
+  closing a chain's tracking issue is meant to halt it (Section 8, M6) but that
+  issue does not exist yet.
 * **Retrying a closed or failed chain** is not possible today: a closed PR keeps
   its marker, so the chain counts as started, and re-injecting the same origin
   (`drover release`) would hit the same chain ID. Only a new event starts new
-  work. Decide whether a retry creates a new attempt of the same chain or a new
+  work. (A cancelled chain can be released again by deleting its
+  `drover-cancelled/<chain>` tag, but its closed PRs still count as started.) Decide whether a retry creates a new attempt of the same chain or a new
   chain (for example `drover retry <chain>`).
 * **Reading the output** (planned as M6b, Section 11). `drover reconcile` and `drover status` print every
   chain, including history, in one list. Wanted: group by chain with a header
@@ -865,6 +892,78 @@ Settled:
   * `drover reconcile` executes against real GitHub and prints each outcome.
     With `--fixture` it still only prints the plan, because the mock
     repositories are not git remotes.
+* **Day 4 choices (hack week, to revisit):**
+  * **Local first.** The primary mode is a human at a terminal: `drover release
+    <repo>@<ref>` opens the PRs, the human merges them, then runs `drover
+    release` for the next repository (or `drover reconcile`). A scheduled
+    runner is packaging of the same commands, not a different design.
+  * **`drover release <origin>` follows its chain.** A human names only the
+    original commit. Each run also includes the events that chain's merged
+    Drover PRs caused downstream (`reconcile.Descendants`, found through the PR
+    markers: an event that is the merge of a Drover PR whose chain is a member,
+    transitively), so rerunning the same command after merging moves the
+    release to the next repository. Unrelated events are not included. Found
+    when the first version made the user name each repository's new sha.
+  * **`adopts.sequence` orders branches of one target** (Section 4.1):
+    reconcile holds a hop as `blocked` while an earlier branch of the sequence
+    has no merged PR in the same chain; pure PR state, no model, no new state
+    in GitHub. Default stays parallel. A later branch also waits when the
+    earlier PR was closed without merging, on purpose (no silent skip).
+  * **Finished work is hidden, not marked.** Nothing is written to GitHub to
+    say a chain is done: a hop is over when its PR is merged or was closed by a
+    human, which the PR states already say. `drover status` hides such hops and
+    a chain with no hop left to show; `--show merged,closed` reveals them.
+    `drover release` folds them into one line (`Action.Settled`). Pending,
+    open and broken-edge hops always show (a broken edge on purpose).
+  * `drover release` injects one `discover.Event` (resolved to a full sha, so
+    short refs give the same chain ID) and runs reconcile and the hop executor
+    over only that event; the merge-event scan is skipped (`SkipEvents`). The
+    base defaults to the newest origin among earlier Drover PRs of the
+    component (PR numbers are per repository, so newest means commit date); the
+    first release needs `--base`. `gh.Client` gained `GetCommit`.
+  * The hop gives the runner `Task.UpstreamDiff` (`git diff base sha` in the
+    upstream clone, capped at 60 KB) besides the checkout, which stays the
+    ground truth. The marker `ref` and PR body use the short sha when the
+    event has no merged PR.
+  * **Healing is local and before publishing.** The gate loop in `hop` runs
+    before any push, so a PR appears only when the gates pass; when they never
+    pass, nothing is pushed (`failed`), the way a human would not open a broken
+    PR.
+  * `agent.SubprocessRunner` runs `claude --print` with the prompt on standard
+    input, a model flag (default `sonnet`), a hard `--max-budget-usd` per run
+    (default 2) and an environment built from an allowlist (ANTHROPIC_*, AWS_*,
+    CLAUDE_CODE_USE_*, never GITHUB_TOKEN or GH_TOKEN).
+  * Provider settings come from the host: Claude Code keeps Bedrock and model
+    settings in the `env` block of `~/.claude/settings.json`, which the
+    sandbox hides, so Drover reads that block and passes only allowlisted
+    names (the shell's own variables win). Found when a login-less sandbox
+    asked for `/login`.
+  * **The agent runs in bubblewrap by default** (`--no-sandbox` turns it
+    off). It sees the system read-only, an empty home and /tmp, the target
+    checkout read-write, the source checkout read-only, its own executable and
+    the model credentials (`~/.aws`, `~/.claude/.credentials.json`) read-only.
+    It cannot walk up out of the checkout because nothing is above it. Checked
+    by a test with a probe script, and live against a Bedrock login. What it
+    does not do: the network is shared (the agent must reach its model;
+    bubblewrap cannot filter by domain), so an injected prompt could send what
+    the agent can see, including the model credentials, to the internet. A
+    domain-filtering proxy or an egress firewall is the follow-up (Section 12).
+    The gates Drover runs itself (`internal/validate`) are still unsandboxed.
+  * **`drover cancel <chain>`** (`internal/cancel`): closes the chain's open
+    PRs with a comment, deletes their `drover/...` branches (never other
+    branches), leaves merged PRs alone, and tags the origin commit
+    `drover-cancelled/<chain>` in the source repository. The tag is the
+    durable record, so a chain that never opened a PR can be cancelled too and
+    the state stays in GitHub. Discovery reads the tags, drops the cancelled
+    chains' events (so `status` no longer shows them, `reconcile` never starts
+    or continues them and `drover release` refuses them) and lists how many are
+    hidden. Idempotent; `--dry-run` prints the steps. `gh.Client` gained
+    `ClosePR`, `DeleteBranch`, `ListTags` and `CreateTag`. Needs a token with
+    Contents write (the tag) and Pull requests write. Offline-tested only; the
+    four calls are not yet verified on real GitHub (Section 14).
+  * Demo repositories (docs/demo.md) give each repository its own release
+    style: repo-b make targets and a real helm lock file, repo-c a script,
+    repo-d prose only. repo-b's `schemas/` and `Makefile` are protected paths.
 * **M1 contract and marker choices (hack week, to revisit):**
   * Unknown keys in `release.md` / `runbook.md` frontmatter are parse errors
     (`KnownFields(true)`), which is stricter than the additive-fields rule in
@@ -964,9 +1063,32 @@ private repositories (or over a mocked HTTP API in `internal/gh` tests):
   only real GitHub showed: a `users.noreply.github.com` commit email links the
   commits to an unrelated account, and comparing commit authors with the PR
   author made every Drover PR look human-edited (Section 13).
-* **Still not verified on real GitHub:** `UpdatePRBody` and `AddLabels` of the
-  regenerate and escalate paths, `ListChecks`, conflict and behind-base
-  detection on a Drover PR (slashed branch), and squash or rebase merges.
+* **Verified on real GitHub (Day 4, docs/test-plan.md T1 and T2):**
+  * `drover release` with `GetCommit`, short shas resolved to full ones, the
+    default base from earlier Drover PRs (no `--base` after the first release);
+  * `adopts.sequence`: only the `master` PR opens, `release` stays `blocked`,
+    and opens after the merge on the next run;
+  * chain following through merged Drover PRs (`continues with ...`, PRs opened in
+    repo-c and repo-d without naming a downstream sha) and a rerun that finds
+    nothing left;
+  * the Claude runner (Bedrock, inside bubblewrap) doing the ordered `make bump`,
+    `make lock`, `make validate`, `make verify` procedure, the repo-c script and
+    the repo-d prose-only edit;
+  * conflict detection on a slashed Drover branch, `regenerate-hop` with attempt 2
+    (marker updated), the repair run keeping a `# local:` line, force push and
+    `UpdatePRBody` (PR #9 became mergeable and a rerun said `PR open and
+    healthy`);
+  * `drover cancel` for a chain with no PR (`ListTags` with `matching-refs`,
+    `CreateTag`), and `status` hiding cancelled chains.
+  Two things only real runs showed: the sandbox hid the Bedrock settings that
+  Claude keeps in `~/.claude/settings.json` (fixed: Drover passes the allowlisted
+  `env` block), and the e2e status test needed `--show merged` after finished hops
+  were hidden by default.
+* **Still not verified on real GitHub:** `ClosePR` and `DeleteBranch` (cancel with
+  open PRs, T5), the gate loop failing for real (T4), renamed-key repair (T3), a
+  human-closed hop holding back a later branch (T6), `AddLabels` of the escalate
+  path, `ListChecks`, behind-base detection on a Drover PR, squash or rebase
+  merges, and anything with forks (Section 12).
 * **Unverified, from memory or documentation not yet checked:** search results
   lag behind newly created PRs (a duplicate-PR risk, so also check the branch
   name before creating a PR); `mergeable_state` is computed lazily and can be
@@ -1021,6 +1143,31 @@ milestones pass.
     dispatch, which also gives `drover cancel` a handle. Not decided.
   * The source component may need `trigger: manual` (or no trigger) so scheduled
     passes do not also treat its merges as events. Open. Not built.
+* **Fork mode** (targets that only accept PRs from forks). Today `hop` clones
+  `https://github.com/<target>.git`, pushes the Drover branch to `origin` and
+  `CreatePR` uses the bare branch name as head. For a fork workflow it needs:
+  * a push remote that is the user's fork (flag `--fork-owner`, or a per-target
+    setting kept out of the shared contracts), created through the API when
+    missing, with the Drover branch force-pushed there and kept in sync with the
+    upstream base;
+  * PR head `forkowner:branch`, `FindPR` looking for that head, and `DeleteBranch`
+    acting on the fork;
+  * discovery that does not depend on a label: opening PRs on a repository one
+    does not have triage rights on cannot add the `drover` label, and the search
+    is scoped to `--owner`, which would have to include the upstream owner. In
+    fork mode find Drover PRs by author and the `drover/` head prefix, with the
+    marker as the source of truth;
+  * the cancel tag lives in the source repository, so a source one cannot write
+    to needs the tag in the fork or a different record;
+  * a token that can write the fork and open PRs upstream (a classic PAT with
+    `public_repo`, or a fine-grained token owned by the upstream organisation);
+  * enrolment without the topic and with contracts held outside the target (the
+    local contract directory, Section 12), since the upstream owners did not opt
+    in.
+  Commits are already signed off, which covers DCO; whether the bot identity is
+  accepted per upstream is open (Section 12). Until this exists, use Drover
+  inside repositories you own (forks included) and open the PR to upstream by
+  hand, with `--identity` set to your own name; see docs/forks.md.
 * **Triggers `tag` and `release`**, if Phase 1 proves `merge` with `paths`
   sufficient they can be added without redesign.
 * **Generated and binary output.** Declare `generated:` paths in the runbook
